@@ -184,6 +184,77 @@
             const backgroundWorker = new Worker(URL.createObjectURL(workerBlob));
             let isBackgroundActive = false;
 
+            // ระบบจัดการ Media Session สำหรับการควบคุมแถบแจ้งเตือนบน Android
+            function updateMediaSession() {
+                if (!('mediaSession' in navigator)) return;
+
+                if (currentTextArray.length > 0 && !isPaused) {
+                    navigator.mediaSession.playbackState = 'playing';
+                    const currentChunk = currentTextArray[currentIndex] || '';
+                    const shortSnippet = currentChunk.length > 35 ? currentChunk.substring(0, 35) + '...' : currentChunk;
+
+                    navigator.mediaSession.metadata = new MediaMetadata({
+                        title: `ท่อนที่ ${currentIndex + 1}/${currentTextArray.length}: ${shortSnippet}`,
+                        artist: 'TheMuiz อ่านออกเสียง',
+                        album: selectedVoice === 'Thai Female' ? 'เสียงผู้หญิง' : 'เสียงผู้ชาย',
+                        artwork: [
+                            { src: 'https://cdn-icons-png.flaticon.com/512/3686/3686930.png', sizes: '512x512', type: 'image/png' }
+                        ]
+                    });
+                } else if (isPaused) {
+                    navigator.mediaSession.playbackState = 'paused';
+                } else {
+                    navigator.mediaSession.playbackState = 'none';
+                }
+            }
+
+            function initMediaSession() {
+                if (!('mediaSession' in navigator)) return;
+
+                navigator.mediaSession.setActionHandler('play', () => {
+                    if (isDownloading) return;
+                    if (isPaused || hasActiveSession) {
+                        isPaused = false;
+                        playFromIndex(currentIndex);
+                    } else {
+                        const filteredText = filterTextToSpeak(speechText.value.trim());
+                        if (filteredText) speakButton.click();
+                    }
+                });
+
+                navigator.mediaSession.setActionHandler('pause', () => {
+                    if (isDownloading) return;
+                    if (typeof responsiveVoice !== 'undefined' && responsiveVoice.isPlaying()) {
+                        responsiveVoice.cancel();
+                        isPaused = true;
+                        saveReadingBookmark(currentIndex);
+                        stopBackgroundKeepAlive();
+                        statusMessage.textContent = `หยุดพักไว้ที่ท่อน ${currentIndex + 1}/${currentTextArray.length} ค่ะ`;
+                        updateMediaSession();
+                    }
+                });
+
+                navigator.mediaSession.setActionHandler('previoustrack', () => {
+                    if (isDownloading || currentTextArray.length === 0) return;
+                    if (currentIndex > 0) {
+                        stopSpeaking(false);
+                        isPaused = false;
+                        playFromIndex(currentIndex - 1);
+                    }
+                });
+
+                navigator.mediaSession.setActionHandler('nexttrack', () => {
+                    if (isDownloading || currentTextArray.length === 0) return;
+                    if (currentIndex < currentTextArray.length - 1) {
+                        stopSpeaking(false);
+                        isPaused = false;
+                        playFromIndex(currentIndex + 1);
+                    }
+                });
+            }
+
+            initMediaSession();
+
             function startBackgroundKeepAlive() {
                 if (!isBackgroundActive) {
                     backgroundWorker.postMessage('start');
@@ -352,6 +423,7 @@
                         isPaused = true;
                         hasActiveSession = true;
                         statusMessage.textContent = `หยุดค้างไว้ที่ท่อน ${safeIndex + 1}/${bookmark.chunks.length} กดอ่านต่อได้เลยค่ะ`;
+                        updateMediaSession();
                     }
                 }
             } catch (e) {
@@ -376,9 +448,10 @@
                     hasActiveSession = false;
                 }
                 stopBackgroundKeepAlive();
+                updateMediaSession();
             }
 
-            // เลือกเสียงและความเร็ว (เหมือนเดิม)
+            // เลือกเสียงและความเร็ว
             btnFemale.addEventListener('click', () => { selectedVoice = 'Thai Female'; updateUI(btnFemale, [btnMale]); stopSpeaking(false); });
             btnMale.addEventListener('click', () => { selectedVoice = 'Thai Male'; updateUI(btnMale, [btnFemale]); stopSpeaking(false); });
             btnSlow.addEventListener('click', () => { currentRate = 0.7; updateUI(btnSlow, [btnNormal, btnFast]); stopSpeaking(false); });
@@ -393,6 +466,7 @@
                     hasActiveSession = false;
                     clearReadingBookmark();
                     stopBackgroundKeepAlive();
+                    updateMediaSession();
                     return;
                 }
                 currentIndex = index;
@@ -400,6 +474,9 @@
                 saveReadingBookmark(currentIndex);
                 startBackgroundKeepAlive();
                 statusMessage.textContent = `กำลังอ่านออกเสียง... (ท่อน ${currentIndex + 1}/${currentTextArray.length})`;
+                
+                updateMediaSession();
+
                 responsiveVoice.speak(currentTextArray[currentIndex], selectedVoice, {
                     rate: currentRate,
                     onend: () => { 
@@ -450,6 +527,7 @@
                     saveReadingBookmark(currentIndex);
                     stopBackgroundKeepAlive();
                     statusMessage.textContent = `หยุดพักไว้ที่ท่อน ${currentIndex + 1}/${currentTextArray.length} ค่ะ`;
+                    updateMediaSession();
                 } else if (isPaused || hasActiveSession) {
                     isPaused = false;
                     playFromIndex(currentIndex);
@@ -465,7 +543,7 @@
                 }
             });
 
-            // หั่นข้อความยาวๆ เป็นท่อนเล็กๆ ท่อนละไม่เกิน maxLen ตัวอักษร (แบบเดียวกับโค้ดตัวอย่าง)
+            // หั่นข้อความยาวๆ เป็นท่อนเล็กๆ
             function chunkText(t, m) {
                 const s = t.split(/([.!?。！？\n])/);
                 let c = [], cur = '';
@@ -489,12 +567,12 @@
                 return c.filter(x => x.length > 0);
             }
 
-            // สร้าง URL ดึงไฟล์เสียงตามวิธีของโค้ดตัวอย่าง พร้อมรองรับเสียงและความเร็วที่เลือก
+            // สร้าง URL ดึงไฟล์เสียง
             function buildDownloadTTSUrl(cleanText, voiceName, rateVal, apiKeyVal) {
                 return `https://code.responsivevoice.org/getvoice.php?t=${encodeURIComponent(cleanText)}&tl=th&sv=g2&vn=${encodeURIComponent(voiceName)}&pitch=0.5&rate=${rateVal}&vol=1&key=${apiKeyVal}&cf=mp3`;
             }
 
-            // ปุ่มดาวน์โหลด (ปรับใช้วิธีจากโค้ดตัวอย่าง)
+            // ปุ่มดาวน์โหลด
             downloadButton.addEventListener('click', async () => {
                 if (isDownloading) return; // ป้องกันกดซ้ำตอนมันกำลังโหลด
 
@@ -517,10 +595,9 @@
                 statusMessage.textContent = `เตรียมไฟล์เสียงทั้งหมด ${totalChunks} ส่วน...`;
                 
                 const apiKey = selectedVoice === 'Thai Female' ? 'Negu9VLC' : '6uRDqcc4';
-                let allBlobs = []; // ตะกร้าเก็บไฟล์เสียงแต่ละท่อน
+                let allBlobs = [];
 
                 try {
-                    // วนลูปขอดาวน์โหลดทีละท่อน พร้อมระบบลองใหม่และหน่วงเวลาตามโค้ดตัวอย่าง
                     for (let i = 0; i < totalChunks; i++) {
                         statusMessage.textContent = `กำลังโหลดส่วนที่ ${i + 1}/${totalChunks}...`;
                         downloadProgress.style.width = `${((i + 1) / totalChunks) * 100}%`;
@@ -546,9 +623,8 @@
                             }
                         }
 
-                        if (blob) allBlobs.push(blob); // เอาไฟล์ท่อนย่อยใส่ตะกร้า
+                        if (blob) allBlobs.push(blob);
 
-                        // พักหายใจ 0.8 วินาทีระหว่างท่อน ป้องกัน API บล็อก
                         await new Promise(r => setTimeout(r, 800)); 
                     }
 
@@ -556,7 +632,6 @@
 
                     statusMessage.textContent = 'กำลังรวมไฟล์...';
 
-                    // เอาไฟล์ในตะกร้าทั้งหมดมาต่อกันเป็นไฟล์ก้อนใหญ่
                     const finalBlob = new Blob(allBlobs, { type: 'audio/mpeg' });
                     pendingFinalBlob = finalBlob;
                     pendingFileName = `TheMuiz_Audio_${Date.now()}.mp3`;
@@ -568,12 +643,11 @@
                     console.error(error);
                     statusMessage.textContent = `ผิดพลาด: ${error.message}`;
                 } finally {
-                    // คืนสถานะปุ่มให้กลับมากดได้เหมือนเดิม
                     isDownloading = false;
                     stopBackgroundKeepAlive();
                     downloadButton.classList.remove('opacity-50', 'cursor-not-allowed');
                     loadingIcon.style.display = 'none';
-                    setTimeout(() => { downloadProgress.style.width = '0%'; }, 2000); // ซ่อนหลอดเปอร์เซ็นต์
+                    setTimeout(() => { downloadProgress.style.width = '0%'; }, 2000);
                 }
             });
 

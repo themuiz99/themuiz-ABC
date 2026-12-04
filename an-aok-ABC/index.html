@@ -64,6 +64,7 @@
     </style>
 </head>
 <body class="bg-gray-900 text-white">
+    <audio id="keepAliveAudio" src="data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA" loop playsinline webkit-playsinline style="display:none;"></audio>
 
     <div class="bg-gray-800 p-8 rounded-2xl shadow-lg w-full main-content-area">
         <div class="relative w-full mb-4">
@@ -167,6 +168,49 @@
 
             // ตัวแปรสำหรับเช็คว่ากำลังดาวน์โหลดอยู่ไหม จะได้ไม่กดซ้ำ
             let isDownloading = false;
+
+            const keepAliveAudio = document.getElementById('keepAliveAudio');
+            let workerBlob = new Blob([`
+                let intervalId = null;
+                self.onmessage = function(e) {
+                    if (e.data === 'start') {
+                        if (intervalId) clearInterval(intervalId);
+                        intervalId = setInterval(() => { self.postMessage('tick'); }, 1000);
+                    } else if (e.data === 'stop') {
+                        if (intervalId) { clearInterval(intervalId); intervalId = null; }
+                    }
+                };
+            `], { type: 'application/javascript' });
+            const backgroundWorker = new Worker(URL.createObjectURL(workerBlob));
+            let isBackgroundActive = false;
+
+            function startBackgroundKeepAlive() {
+                if (!isBackgroundActive) {
+                    backgroundWorker.postMessage('start');
+                    if (keepAliveAudio) {
+                        keepAliveAudio.play().catch(e => console.log('Keep-alive audio block:', e));
+                    }
+                    isBackgroundActive = true;
+                }
+            }
+
+            function stopBackgroundKeepAlive() {
+                if (isBackgroundActive && !isDownloading && !(!isPaused && currentTextArray.length > 0)) {
+                    backgroundWorker.postMessage('stop');
+                    if (keepAliveAudio) {
+                        keepAliveAudio.pause();
+                    }
+                    isBackgroundActive = false;
+                }
+            }
+
+            backgroundWorker.onmessage = function(e) {
+                if (e.data === 'tick') {
+                    if (!isPaused && !isDownloading && currentTextArray.length > 0 && typeof responsiveVoice !== 'undefined' && !responsiveVoice.isPlaying()) {
+                        playFromIndex(currentIndex);
+                    }
+                }
+            };
 
             const BRIDGE_DB_NAME = 'TheMuiZAudioBridgeDB';
             const BRIDGE_STORE_NAME = 'pendingAudioStore';
@@ -331,6 +375,7 @@
                     currentIndex = 0;
                     hasActiveSession = false;
                 }
+                stopBackgroundKeepAlive();
             }
 
             // เลือกเสียงและความเร็ว (เหมือนเดิม)
@@ -347,11 +392,13 @@
                     currentIndex = 0;
                     hasActiveSession = false;
                     clearReadingBookmark();
+                    stopBackgroundKeepAlive();
                     return;
                 }
                 currentIndex = index;
                 hasActiveSession = true;
                 saveReadingBookmark(currentIndex);
+                startBackgroundKeepAlive();
                 statusMessage.textContent = `กำลังอ่านออกเสียง... (ท่อน ${currentIndex + 1}/${currentTextArray.length})`;
                 responsiveVoice.speak(currentTextArray[currentIndex], selectedVoice, {
                     rate: currentRate,
@@ -367,6 +414,15 @@
                 if (typeof responsiveVoice === 'undefined') return;
                 const filteredText = filterTextToSpeak(speechText.value.trim());
                 if (!filteredText) { statusMessage.textContent = 'กรุณาพิมพ์ข้อความก่อนนะจ๊ะ!'; return; }
+
+                const AudioContext = window.AudioContext || window.webkitAudioContext;
+                if (AudioContext) {
+                    const ctx = new AudioContext();
+                    ctx.resume();
+                }
+                if (keepAliveAudio) {
+                    keepAliveAudio.play().catch(() => {});
+                }
 
                 const newChunks = filteredText.split(/([。！？.!?\n])/).filter(s => s.trim().length > 0);
                 const preparedChunks = newChunks.length === 0 ? [filteredText] : newChunks;
@@ -392,6 +448,7 @@
                     responsiveVoice.cancel();
                     isPaused = true;
                     saveReadingBookmark(currentIndex);
+                    stopBackgroundKeepAlive();
                     statusMessage.textContent = `หยุดพักไว้ที่ท่อน ${currentIndex + 1}/${currentTextArray.length} ค่ะ`;
                 } else if (isPaused || hasActiveSession) {
                     isPaused = false;
@@ -399,29 +456,13 @@
                 }
             });
 
-            function handleInterruption() {
-                if (!isDownloading && hasActiveSession && currentTextArray.length > 0) {
-                    isPaused = true;
-                    saveReadingBookmark(currentIndex);
-                    statusMessage.textContent = `หยุดค้างไว้ที่ท่อน ${currentIndex + 1}/${currentTextArray.length} กดอ่านต่อได้เลยค่ะ`;
-                }
-            }
-
             document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'hidden') {
-                    handleInterruption();
-                } else if (document.visibilityState === 'visible' && !isDownloading && hasActiveSession && currentTextArray.length > 0) {
+                if (document.visibilityState === 'visible' && !isDownloading && !isPaused && hasActiveSession && currentTextArray.length > 0) {
                     const isActuallyPlaying = typeof responsiveVoice !== 'undefined' && responsiveVoice.isPlaying();
                     if (!isActuallyPlaying) {
-                        isPaused = true;
-                        saveReadingBookmark(currentIndex);
-                        statusMessage.textContent = `หยุดค้างไว้ที่ท่อน ${currentIndex + 1}/${currentTextArray.length} กดอ่านต่อได้เลยค่ะ`;
+                        playFromIndex(currentIndex);
                     }
                 }
-            });
-
-            window.addEventListener('pagehide', () => {
-                handleInterruption();
             });
 
             // หั่นข้อความยาวๆ เป็นท่อนเล็กๆ ท่อนละไม่เกิน maxLen ตัวอักษร (แบบเดียวกับโค้ดตัวอย่าง)
@@ -466,6 +507,7 @@
 
                 stopSpeaking(); // หยุดเสียงที่กำลังเล่นอยู่ก่อน
                 isDownloading = true;
+                startBackgroundKeepAlive();
                 downloadButton.classList.add('opacity-50', 'cursor-not-allowed');
                 loadingIcon.style.display = 'inline-block';
                 downloadProgress.style.width = '0%';
@@ -528,6 +570,7 @@
                 } finally {
                     // คืนสถานะปุ่มให้กลับมากดได้เหมือนเดิม
                     isDownloading = false;
+                    stopBackgroundKeepAlive();
                     downloadButton.classList.remove('opacity-50', 'cursor-not-allowed');
                     loadingIcon.style.display = 'none';
                     setTimeout(() => { downloadProgress.style.width = '0%'; }, 2000); // ซ่อนหลอดเปอร์เซ็นต์

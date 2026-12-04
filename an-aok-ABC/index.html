@@ -64,6 +64,9 @@
     </style>
 </head>
 <body class="bg-gray-900 text-white">
+    <!-- Audio สำหรับเล่นพื้นหลังแบบ Loop สั้นๆ เพื่อช่วยประคองไม่ให้ WebView หลับ -->
+    <audio id="keepAliveAudio" src="data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA" loop playsinline webkit-playsinline style="display:none;"></audio>
+    <audio id="bgTtsAudio" preload="auto" playsinline webkit-playsinline style="display:none;"></audio>
 
     <div class="bg-gray-800 p-8 rounded-2xl shadow-lg w-full main-content-area">
         <div class="relative w-full mb-4">
@@ -152,6 +155,8 @@
             const postAudioModal = document.getElementById('postAudioModal');
             const saveNowBtn = document.getElementById('saveNowBtn');
             const speedUpAudioBtn = document.getElementById('speedUpAudioBtn');
+            const keepAliveAudio = document.getElementById('keepAliveAudio');
+            const bgTtsAudio = document.getElementById('bgTtsAudio');
             
             const btnFemale = document.getElementById('selectFemale');
             const btnMale = document.getElementById('selectMale');
@@ -173,6 +178,58 @@
             const BRIDGE_RECORD_KEY = 'latestVoiceBundle';
             let pendingFinalBlob = null;
             let pendingFileName = '';
+
+            // Worker + เสียงประคองพื้นหลัง
+            let workerBlob = new Blob([`
+                let intervalId = null;
+                self.onmessage = function(e) {
+                    if (e.data === 'start') {
+                        if (intervalId) clearInterval(intervalId);
+                        intervalId = setInterval(() => { self.postMessage('tick'); }, 1000);
+                    } else if (e.data === 'stop') {
+                        if (intervalId) { clearInterval(intervalId); intervalId = null; }
+                    }
+                };
+            `], { type: 'application/javascript' });
+            const backgroundWorker = new Worker(URL.createObjectURL(workerBlob));
+            let isBackgroundActive = false;
+            let playToken = 0;
+            const chunkAudioCache = new Map();
+
+            function startBackgroundKeepAlive() {
+                if (!isBackgroundActive) {
+                    backgroundWorker.postMessage('start');
+                    if (keepAliveAudio) {
+                        keepAliveAudio.play().catch(() => {});
+                    }
+                    isBackgroundActive = true;
+                }
+            }
+
+            function stopBackgroundKeepAlive() {
+                const isReadingActive = !isPaused && hasActiveSession && currentTextArray.length > 0;
+                if (isBackgroundActive && !isDownloading && !isReadingActive) {
+                    backgroundWorker.postMessage('stop');
+                    if (keepAliveAudio) {
+                        keepAliveAudio.pause();
+                    }
+                    isBackgroundActive = false;
+                }
+            }
+
+            function syncMediaSession(state, titleText = '') {
+                if (!('mediaSession' in navigator)) return;
+                try {
+                    if (titleText) {
+                        navigator.mediaSession.metadata = new MediaMetadata({
+                            title: titleText.substring(0, 60) || 'TheMuiz อ่านออกเสียง',
+                            artist: 'TheMuiz',
+                            album: currentTextArray.length > 0 ? `ท่อน ${currentIndex + 1}/${currentTextArray.length}` : 'อ่านออกเสียง'
+                        });
+                    }
+                    navigator.mediaSession.playbackState = state;
+                } catch (_) {}
+            }
 
             function openBridgeDatabase() {
                 return new Promise((resolve, reject) => {
@@ -325,46 +382,175 @@
             }
 
             function stopSpeaking(resetIndex = true) {
-                if (typeof responsiveVoice !== 'undefined') responsiveVoice.cancel();
+                playToken++;
+                if (typeof responsiveVoice !== 'undefined') {
+                    try { responsiveVoice.cancel(); } catch (_) {}
+                }
+                if (bgTtsAudio) {
+                    try {
+                        bgTtsAudio.pause();
+                        bgTtsAudio.removeAttribute('src');
+                        bgTtsAudio.load();
+                    } catch (_) {}
+                }
                 if (resetIndex) {
                     isPaused = false;
                     currentIndex = 0;
                     hasActiveSession = false;
+                    chunkAudioCache.clear();
+                    syncMediaSession('none');
                 }
+                stopBackgroundKeepAlive();
             }
 
             // เลือกเสียงและความเร็ว (เหมือนเดิม)
-            btnFemale.addEventListener('click', () => { selectedVoice = 'Thai Female'; updateUI(btnFemale, [btnMale]); stopSpeaking(false); });
-            btnMale.addEventListener('click', () => { selectedVoice = 'Thai Male'; updateUI(btnMale, [btnFemale]); stopSpeaking(false); });
-            btnSlow.addEventListener('click', () => { currentRate = 0.7; updateUI(btnSlow, [btnNormal, btnFast]); stopSpeaking(false); });
-            btnNormal.addEventListener('click', () => { currentRate = 1; updateUI(btnNormal, [btnSlow, btnFast]); stopSpeaking(false); });
-            btnFast.addEventListener('click', () => { currentRate = 1.2; updateUI(btnFast, [btnSlow, btnNormal]); stopSpeaking(false); });
+            btnFemale.addEventListener('click', () => { selectedVoice = 'Thai Female'; chunkAudioCache.clear(); updateUI(btnFemale, [btnMale]); stopSpeaking(false); });
+            btnMale.addEventListener('click', () => { selectedVoice = 'Thai Male'; chunkAudioCache.clear(); updateUI(btnMale, [btnFemale]); stopSpeaking(false); });
+            btnSlow.addEventListener('click', () => { currentRate = 0.7; chunkAudioCache.clear(); updateUI(btnSlow, [btnNormal, btnFast]); stopSpeaking(false); });
+            btnNormal.addEventListener('click', () => { currentRate = 1; chunkAudioCache.clear(); updateUI(btnNormal, [btnSlow, btnFast]); stopSpeaking(false); });
+            btnFast.addEventListener('click', () => { currentRate = 1.2; chunkAudioCache.clear(); updateUI(btnFast, [btnSlow, btnNormal]); stopSpeaking(false); });
 
-            function playFromIndex(index) {
+            function getActiveVoiceApiKey() {
+                return selectedVoice === 'Thai Female' ? 'Negu9VLC' : '6uRDqcc4';
+            }
+
+            async function fetchChunkAudioBlobUrl(textChunk) {
+                const clean = textChunk.replace(/\s+/g, ' ').trim();
+                const cacheKey = `${selectedVoice}|${currentRate}|${clean}`;
+                if (chunkAudioCache.has(cacheKey)) {
+                    return chunkAudioCache.get(cacheKey);
+                }
+                const url = buildDownloadTTSUrl(clean, selectedVoice, currentRate, getActiveVoiceApiKey());
+                const response = await fetch(url, { mode: 'cors', cache: 'no-cache' });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const blob = await response.blob();
+                if (blob.size < 500) throw new Error('ไฟล์เล็กผิดปกติ');
+                const blobUrl = URL.createObjectURL(blob);
+                chunkAudioCache.set(cacheKey, blobUrl);
+                return blobUrl;
+            }
+
+            async function playFromIndex(index) {
+                const token = ++playToken;
                 if (index >= currentTextArray.length) {
                     statusMessage.textContent = 'อ่านจบแล้วค่ะ!';
                     isPaused = false;
                     currentIndex = 0;
                     hasActiveSession = false;
                     clearReadingBookmark();
+                    syncMediaSession('none');
+                    stopBackgroundKeepAlive();
                     return;
                 }
                 currentIndex = index;
                 hasActiveSession = true;
                 saveReadingBookmark(currentIndex);
+                const chunkTextItem = currentTextArray[currentIndex];
                 statusMessage.textContent = `กำลังอ่านออกเสียง... (ท่อน ${currentIndex + 1}/${currentTextArray.length})`;
-                responsiveVoice.speak(currentTextArray[currentIndex], selectedVoice, {
-                    rate: currentRate,
-                    onend: () => { 
-                        if (!isPaused) playFromIndex(currentIndex + 1);
+                startBackgroundKeepAlive();
+                syncMediaSession('playing', chunkTextItem);
+
+                try {
+                    const blobUrl = await fetchChunkAudioBlobUrl(chunkTextItem);
+                    if (token !== playToken || isPaused) return;
+                    bgTtsAudio.src = blobUrl;
+                    bgTtsAudio.load();
+                    await bgTtsAudio.play();
+                } catch (err) {
+                    if (token !== playToken || isPaused) return;
+                    if (typeof responsiveVoice !== 'undefined') {
+                        responsiveVoice.speak(chunkTextItem, selectedVoice, {
+                            rate: currentRate,
+                            onend: () => {
+                                if (token === playToken && !isPaused) {
+                                    playFromIndex(currentIndex + 1);
+                                }
+                            }
+                        });
+                    } else {
+                        setTimeout(() => {
+                            if (token === playToken && !isPaused) {
+                                playFromIndex(currentIndex + 1);
+                            }
+                        }, 700);
                     }
-                });
+                }
+            }
+
+            bgTtsAudio.addEventListener('ended', () => {
+                if (!isPaused && hasActiveSession) {
+                    playFromIndex(currentIndex + 1);
+                }
+            });
+
+            bgTtsAudio.addEventListener('error', () => {
+                if (!isPaused && hasActiveSession) {
+                    setTimeout(() => {
+                        if (!isPaused && hasActiveSession) {
+                            playFromIndex(currentIndex + 1);
+                        }
+                    }, 700);
+                }
+            });
+
+            backgroundWorker.onmessage = (e) => {
+                if (e.data === 'tick') {
+                    if (!isPaused && hasActiveSession && !isDownloading && bgTtsAudio.src && bgTtsAudio.paused) {
+                        bgTtsAudio.play().catch(() => {});
+                    }
+                }
+            };
+
+            if ('mediaSession' in navigator) {
+                try {
+                    navigator.mediaSession.setActionHandler('play', () => {
+                        if (!isDownloading && hasActiveSession && currentTextArray.length > 0) {
+                            isPaused = false;
+                            startBackgroundKeepAlive();
+                            syncMediaSession('playing', currentTextArray[currentIndex] || '');
+                            if (bgTtsAudio.src && bgTtsAudio.paused) {
+                                bgTtsAudio.play().catch(() => playFromIndex(currentIndex));
+                            } else {
+                                playFromIndex(currentIndex);
+                            }
+                        }
+                    });
+                    navigator.mediaSession.setActionHandler('pause', () => {
+                        if (!isDownloading && hasActiveSession) {
+                            isPaused = true;
+                            playToken++;
+                            if (bgTtsAudio) bgTtsAudio.pause();
+                            if (typeof responsiveVoice !== 'undefined') {
+                                try { responsiveVoice.cancel(); } catch (_) {}
+                            }
+                            saveReadingBookmark(currentIndex);
+                            syncMediaSession('paused');
+                            stopBackgroundKeepAlive();
+                            statusMessage.textContent = `หยุดพักไว้ที่ท่อน ${currentIndex + 1}/${currentTextArray.length} ค่ะ`;
+                        }
+                    });
+                    navigator.mediaSession.setActionHandler('stop', () => {
+                        stopSpeaking(true);
+                        statusMessage.textContent = 'พร้อมใช้งาน';
+                    });
+                    navigator.mediaSession.setActionHandler('nexttrack', () => {
+                        if (!isDownloading && hasActiveSession && currentIndex < currentTextArray.length - 1) {
+                            isPaused = false;
+                            playFromIndex(currentIndex + 1);
+                        }
+                    });
+                    navigator.mediaSession.setActionHandler('previoustrack', () => {
+                        if (!isDownloading && hasActiveSession && currentIndex > 0) {
+                            isPaused = false;
+                            playFromIndex(currentIndex - 1);
+                        }
+                    });
+                } catch (_) {}
             }
 
             // ฟังสด
             speakButton.addEventListener('click', () => {
                 if (isDownloading) return; // ถ้าโหลดไฟล์อยู่ ห้ามกดฟังสดเดี๋ยวระบบชนกัน
-                if (typeof responsiveVoice === 'undefined') return;
                 const filteredText = filterTextToSpeak(speechText.value.trim());
                 if (!filteredText) { statusMessage.textContent = 'กรุณาพิมพ์ข้อความก่อนนะจ๊ะ!'; return; }
 
@@ -386,24 +572,39 @@
             });
 
             pauseButton.addEventListener('click', () => {
-                if (isDownloading) return;
-                if (typeof responsiveVoice === 'undefined' || currentTextArray.length === 0) return;
-                if (responsiveVoice.isPlaying()) {
-                    responsiveVoice.cancel();
+                if (isDownloading || currentTextArray.length === 0) return;
+                const isAudioPlaying = (bgTtsAudio && bgTtsAudio.src && !bgTtsAudio.paused) ||
+                    (typeof responsiveVoice !== 'undefined' && responsiveVoice.isPlaying());
+                if (isAudioPlaying && !isPaused) {
                     isPaused = true;
+                    playToken++;
+                    if (bgTtsAudio) bgTtsAudio.pause();
+                    if (typeof responsiveVoice !== 'undefined') {
+                        try { responsiveVoice.cancel(); } catch (_) {}
+                    }
                     saveReadingBookmark(currentIndex);
+                    syncMediaSession('paused');
+                    stopBackgroundKeepAlive();
                     statusMessage.textContent = `หยุดพักไว้ที่ท่อน ${currentIndex + 1}/${currentTextArray.length} ค่ะ`;
                 } else if (isPaused || hasActiveSession) {
                     isPaused = false;
-                    playFromIndex(currentIndex);
+                    if (bgTtsAudio && bgTtsAudio.src && bgTtsAudio.paused && !bgTtsAudio.ended) {
+                        startBackgroundKeepAlive();
+                        syncMediaSession('playing', currentTextArray[currentIndex] || '');
+                        statusMessage.textContent = `กำลังอ่านออกเสียง... (ท่อน ${currentIndex + 1}/${currentTextArray.length})`;
+                        bgTtsAudio.play().catch(() => playFromIndex(currentIndex));
+                    } else {
+                        playFromIndex(currentIndex);
+                    }
                 }
             });
 
             function handleInterruption() {
                 if (!isDownloading && hasActiveSession && currentTextArray.length > 0) {
-                    isPaused = true;
                     saveReadingBookmark(currentIndex);
-                    statusMessage.textContent = `หยุดค้างไว้ที่ท่อน ${currentIndex + 1}/${currentTextArray.length} กดอ่านต่อได้เลยค่ะ`;
+                    if (!isPaused && bgTtsAudio && bgTtsAudio.src) {
+                        bgTtsAudio.play().catch(() => {});
+                    }
                 }
             }
 
@@ -411,11 +612,9 @@
                 if (document.visibilityState === 'hidden') {
                     handleInterruption();
                 } else if (document.visibilityState === 'visible' && !isDownloading && hasActiveSession && currentTextArray.length > 0) {
-                    const isActuallyPlaying = typeof responsiveVoice !== 'undefined' && responsiveVoice.isPlaying();
-                    if (!isActuallyPlaying) {
-                        isPaused = true;
-                        saveReadingBookmark(currentIndex);
-                        statusMessage.textContent = `หยุดค้างไว้ที่ท่อน ${currentIndex + 1}/${currentTextArray.length} กดอ่านต่อได้เลยค่ะ`;
+                    saveReadingBookmark(currentIndex);
+                    if (!isPaused && bgTtsAudio && bgTtsAudio.src && bgTtsAudio.paused) {
+                        bgTtsAudio.play().catch(() => {});
                     }
                 }
             });
@@ -466,6 +665,7 @@
 
                 stopSpeaking(); // หยุดเสียงที่กำลังเล่นอยู่ก่อน
                 isDownloading = true;
+                startBackgroundKeepAlive();
                 downloadButton.classList.add('opacity-50', 'cursor-not-allowed');
                 loadingIcon.style.display = 'inline-block';
                 downloadProgress.style.width = '0%';
@@ -528,6 +728,7 @@
                 } finally {
                     // คืนสถานะปุ่มให้กลับมากดได้เหมือนเดิม
                     isDownloading = false;
+                    stopBackgroundKeepAlive();
                     downloadButton.classList.remove('opacity-50', 'cursor-not-allowed');
                     loadingIcon.style.display = 'none';
                     setTimeout(() => { downloadProgress.style.width = '0%'; }, 2000); // ซ่อนหลอดเปอร์เซ็นต์

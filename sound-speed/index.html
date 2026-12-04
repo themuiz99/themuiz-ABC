@@ -152,6 +152,12 @@
             color: var(--accent);
         }
 
+        .bass-balance-note {
+            font-size: 11px;
+            color: #c4b5fd;
+            text-align: right;
+        }
+
         .speed-controls {
             display: flex;
             align-items: center;
@@ -184,8 +190,8 @@
 
         .preset-row {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 6px;
+            grid-template-columns: repeat(5, 1fr);
+            gap: 4px;
         }
 
         .preset-btn {
@@ -193,7 +199,7 @@
             color: #e5e7eb;
             border: 1px solid #444444;
             border-radius: 7px;
-            padding: 6px 4px;
+            padding: 6px 2px;
             font-size: 12px;
             cursor: pointer;
         }
@@ -253,15 +259,47 @@
             transition: width 0.2s ease;
         }
 
-        /* ปุ่มบันทึกไฟล์ลงเครื่อง */
-        .btn-save {
+        /* แถบปุ่มพรีวิวและบันทึกไฟล์ลงเครื่อง */
+        .action-row {
+            display: flex;
+            gap: 8px;
             width: 100%;
-            padding: 13px 16px;
+        }
+
+        .btn-preview {
+            flex: 1;
+            padding: 13px 12px;
+            border: 1px solid #7c3aed;
+            border-radius: 10px;
+            background-color: #5b21b6;
+            color: #ffffff;
+            font-size: 14px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background-color 0.2s, transform 0.1s;
+        }
+
+        .btn-preview:hover {
+            background-color: #6d28d9;
+        }
+
+        .btn-preview:active {
+            transform: scale(0.99);
+        }
+
+        .btn-preview:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+
+        .btn-save {
+            flex: 1.3;
+            padding: 13px 14px;
             border: none;
             border-radius: 10px;
             background-color: var(--btn-save);
             color: #ffffff;
-            font-size: 15px;
+            font-size: 14px;
             font-weight: 700;
             cursor: pointer;
             transition: background-color 0.2s, transform 0.1s;
@@ -287,6 +325,98 @@
             color: var(--text-muted);
             text-align: center;
         }
+
+        /* หน้าต่างตั้งชื่อไฟล์ก่อนบันทึก */
+        .modal-backdrop {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: rgba(0, 0, 0, 0.65);
+            display: none;
+            align-items: flex-start;
+            justify-content: center;
+            padding: 16vh 16px 16px;
+            z-index: 100;
+        }
+
+        .modal-backdrop.show {
+            display: flex;
+        }
+
+        .modal-box {
+            width: 100%;
+            max-width: 380px;
+            background-color: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .modal-title {
+            font-size: 16px;
+            font-weight: 700;
+            color: var(--text-main);
+        }
+
+        .modal-input {
+            width: 100%;
+            background-color: var(--bg-input);
+            border: 1px solid #4b5563;
+            border-radius: 10px;
+            padding: 11px 12px;
+            font-size: 16px;
+            color: var(--text-main);
+            outline: none;
+        }
+
+        .modal-input:focus {
+            border-color: var(--accent);
+        }
+
+        .modal-error {
+            font-size: 12px;
+            color: #f87171;
+            min-height: 16px;
+        }
+
+        .modal-actions {
+            display: flex;
+            gap: 8px;
+        }
+
+        .btn-modal-cancel {
+            flex: 1;
+            padding: 11px 12px;
+            border: 1px solid #4b5563;
+            border-radius: 10px;
+            background-color: #374151;
+            color: #ffffff;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .btn-modal-confirm {
+            flex: 1.3;
+            padding: 11px 12px;
+            border: none;
+            border-radius: 10px;
+            background-color: var(--btn-save);
+            color: #ffffff;
+            font-size: 14px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        .btn-modal-cancel:active,
+        .btn-modal-confirm:active {
+            transform: scale(0.98);
+        }
     </style>
 </head>
 <body>
@@ -306,24 +436,27 @@
             <input type="file" id="audioFileInput" accept="audio/*,.mp3,.wav,.m4a,.ogg" style="display: none;">
         </div>
 
-        <!-- ปุ่มปรับความเร็วช้า - เร็ว -->
+        <!-- ปุ่มปรับความเร็วช้า - เร็ว (ปุ่ม +/- ขยับทีละ 5 หน่วย พร้อมดันเนื้อเสียงทุ้มใหญ่ขึ้นตามเกณฑ์ทีละ 5) -->
         <div class="speed-box">
             <div class="speed-header">
                 <span class="speed-title">ระดับความเร็วเสียง (ช้า ← → เร็ว)</span>
-                <span id="speedDisplay" class="speed-value">1.25x</span>
+                <span id="speedDisplay" class="speed-value">125</span>
             </div>
 
             <div class="speed-controls">
-                <button type="button" id="slowerBtn" class="btn-step" title="ช้าลง">−</button>
-                <input type="range" id="speedSlider" min="0.5" max="2.0" step="0.05" value="1.25">
-                <button type="button" id="fasterBtn" class="btn-step" title="เร็วขึ้น">+</button>
+                <button type="button" id="slowerBtn" class="btn-step" title="ลดลง 5">−</button>
+                <input type="range" id="speedSlider" min="50" max="200" step="5" value="125">
+                <button type="button" id="fasterBtn" class="btn-step" title="เพิ่มขึ้น 5">+</button>
             </div>
 
+            <div id="bassBalanceNote" class="bass-balance-note">บาลานซ์ความทุ้มใหญ่ขึ้น: +5 ระดับ (จากฐาน 100)</div>
+
             <div class="preset-row">
-                <button type="button" class="preset-btn" data-speed="0.8">0.8x ช้า</button>
-                <button type="button" class="preset-btn" data-speed="1.0">1.0x ปกติ</button>
-                <button type="button" class="preset-btn active" data-speed="1.25">1.25x เร็ว</button>
-                <button type="button" class="preset-btn" data-speed="1.5">1.5x เร็วมาก</button>
+                <button type="button" class="preset-btn" data-speed="80">80 ช้า</button>
+                <button type="button" class="preset-btn" data-speed="100">100 ปกติ</button>
+                <button type="button" class="preset-btn" data-speed="120">120</button>
+                <button type="button" class="preset-btn active" data-speed="125">125 เร็ว</button>
+                <button type="button" class="preset-btn" data-speed="150">150 เร็วมาก</button>
             </div>
         </div>
 
@@ -338,11 +471,27 @@
             </div>
         </div>
 
-        <!-- ปุ่มบันทึกไฟล์ลงเครื่อง -->
-        <button type="button" id="saveMp3Btn" class="btn-save" disabled>💾 บันทึกไฟล์เสียง MP3 ลงเครื่อง</button>
+        <!-- ปุ่มพรีวิวเสียงก่อนบันทึก และปุ่มบันทึกไฟล์ลงเครื่อง -->
+        <div class="action-row">
+            <button type="button" id="previewBtn" class="btn-preview" disabled>▶️ เล่นพรีวิว</button>
+            <button type="button" id="saveMp3Btn" class="btn-save" disabled>💾 บันทึกไฟล์เสียง MP3 ลงเครื่อง</button>
+        </div>
     </main>
 
     <footer class="footer-credit">Creator: TheMuiz × หนูมะลิ</footer>
+
+    <!-- หน้าต่างกรอกชื่อไฟล์ -->
+    <div id="filenameModal" class="modal-backdrop">
+        <div class="modal-box">
+            <div class="modal-title">ตั้งชื่อไฟล์เสียง</div>
+            <input type="text" id="filenameInput" class="modal-input" placeholder="พิมพ์ชื่อไฟล์ที่ต้องการ" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">
+            <div id="filenameError" class="modal-error"></div>
+            <div class="modal-actions">
+                <button type="button" id="filenameCancelBtn" class="btn-modal-cancel">ยกเลิก</button>
+                <button type="button" id="filenameConfirmBtn" class="btn-modal-confirm">💾 บันทึก</button>
+            </div>
+        </div>
+    </div>
 
     <script>
         // ชื่อฐานข้อมูลและ Store กลางใน IndexedDB สำหรับรับไฟล์เสียงจากเว็บที่ 2
@@ -355,17 +504,27 @@
         const audioFileInput = document.getElementById('audioFileInput');
         const speedSlider = document.getElementById('speedSlider');
         const speedDisplay = document.getElementById('speedDisplay');
+        const bassBalanceNote = document.getElementById('bassBalanceNote');
         const slowerBtn = document.getElementById('slowerBtn');
         const fasterBtn = document.getElementById('fasterBtn');
         const presetButtons = document.querySelectorAll('.preset-btn');
         const statusText = document.getElementById('statusText');
         const percentText = document.getElementById('percentText');
         const progressBar = document.getElementById('progressBar');
+        const previewBtn = document.getElementById('previewBtn');
         const saveMp3Btn = document.getElementById('saveMp3Btn');
+        const filenameModal = document.getElementById('filenameModal');
+        const filenameInput = document.getElementById('filenameInput');
+        const filenameError = document.getElementById('filenameError');
+        const filenameCancelBtn = document.getElementById('filenameCancelBtn');
+        const filenameConfirmBtn = document.getElementById('filenameConfirmBtn');
 
         let currentAudioBlob = null;
         let currentAudioName = 'TheMuiz_Voice';
         let isProcessing = false;
+        let previewAudioEl = null;
+        let previewBlobUrl = null;
+        let isPreviewPlaying = false;
 
         function setProgress(percent, statusMsg) {
             const clamped = Math.max(0, Math.min(100, Math.round(percent)));
@@ -376,14 +535,50 @@
             }
         }
 
+        // คำนวณระดับความทุ้มใหญ่ขึ้นตามเกณฑ์ทีละ 5 (อิงจากระดับความเร็วที่ปรับขึ้นจากฐาน 100)
+        function getBassStepsFromSpeed(speedUnits) {
+            const diffFromBase = speedUnits - 100;
+            return Math.max(0, Math.round(diffFromBase / 5));
+        }
+
+        function updateBassBalanceLabel(speedUnits) {
+            const bassSteps = getBassStepsFromSpeed(speedUnits);
+            if (bassSteps > 0) {
+                bassBalanceNote.textContent = `บาลานซ์ความทุ้มใหญ่ขึ้น: +${bassSteps * 5} ระดับ (จากฐาน 100)`;
+            } else {
+                bassBalanceNote.textContent = 'บาลานซ์ความทุ้มใหญ่ขึ้น: 0 ระดับ (โทนปกติ)';
+            }
+        }
+
+        function stopPreviewPlayback(resetStatus = false) {
+            if (previewAudioEl) {
+                previewAudioEl.pause();
+                previewAudioEl.currentTime = 0;
+            }
+            if (previewBlobUrl) {
+                URL.revokeObjectURL(previewBlobUrl);
+                previewBlobUrl = null;
+            }
+            isPreviewPlaying = false;
+            previewBtn.textContent = '▶️ เล่นพรีวิว';
+            if (resetStatus && !isProcessing) {
+                setProgress(0, 'พร้อมพรีวิวหรือบันทึกไฟล์');
+            }
+        }
+
         function setSpeedValue(val) {
-            const num = Math.max(0.5, Math.min(2.0, Number(parseFloat(val).toFixed(2))));
+            const stepped = Math.round(parseFloat(val) / 5) * 5;
+            const num = Math.max(50, Math.min(200, stepped));
             speedSlider.value = num;
-            speedDisplay.textContent = `${num.toFixed(2).replace(/\.00$/, '.0')}x`;
+            speedDisplay.textContent = `${num}`;
+            updateBassBalanceLabel(num);
             presetButtons.forEach((btn) => {
                 const presetVal = parseFloat(btn.dataset.speed);
                 btn.classList.toggle('active', Math.abs(presetVal - num) < 0.01);
             });
+            if (isPreviewPlaying) {
+                stopPreviewPlayback(false);
+            }
         }
 
         speedSlider.addEventListener('input', (e) => {
@@ -391,11 +586,11 @@
         });
 
         slowerBtn.addEventListener('click', () => {
-            setSpeedValue(parseFloat(speedSlider.value) - 0.05);
+            setSpeedValue(parseFloat(speedSlider.value) - 5);
         });
 
         fasterBtn.addEventListener('click', () => {
-            setSpeedValue(parseFloat(speedSlider.value) + 0.05);
+            setSpeedValue(parseFloat(speedSlider.value) + 5);
         });
 
         presetButtons.forEach((btn) => {
@@ -439,7 +634,8 @@
                     currentAudioName = (payload.fileName || 'TheMuiz_Audio').replace(/\.(mp3|wav|ogg|m4a)$/i, '');
                     fileNameDisplay.textContent = `${currentAudioName}.mp3 (รับจากหน้าอ่านออกเสียง)`;
                     saveMp3Btn.disabled = false;
-                    setProgress(0, 'ได้รับไฟล์เสียงเรียบร้อย พร้อมปรับความเร็ว');
+                    previewBtn.disabled = false;
+                    setProgress(0, 'ได้รับไฟล์เสียงเรียบร้อย พร้อมพรีวิวและปรับความเร็ว');
 
                     // ล้างไฟล์ที่ค้างในคิวรับส่งหลังรับมาแล้ว เพื่อไม่ให้ค้างซ้ำรอบหน้า
                     try {
@@ -449,33 +645,38 @@
                 } else {
                     fileNameDisplay.textContent = 'ยังไม่มีไฟล์เสียงส่งมา (กดเลือกไฟล์ได้ค่ะ)';
                     saveMp3Btn.disabled = true;
+                    previewBtn.disabled = true;
                     setProgress(0, 'รอรับไฟล์เสียงหรือเลือกไฟล์');
                 }
             } catch (err) {
                 console.warn('อ่านไฟล์จาก IndexedDB ไม่สำเร็จ:', err);
                 fileNameDisplay.textContent = 'ยังไม่มีไฟล์เสียงส่งมา (กดเลือกไฟล์ได้ค่ะ)';
                 saveMp3Btn.disabled = true;
+                previewBtn.disabled = true;
                 setProgress(0, 'พร้อมรับไฟล์เสียง');
             }
         }
 
         pickFileBtn.addEventListener('click', () => {
             if (isProcessing) return;
+            stopPreviewPlayback(false);
             audioFileInput.click();
         });
 
         audioFileInput.addEventListener('change', (e) => {
             const file = e.target.files && e.target.files[0];
             if (!file) return;
+            stopPreviewPlayback(false);
             currentAudioBlob = file;
             currentAudioName = file.name.replace(/\.[^/.]+$/, '') || 'TheMuiz_Audio';
             fileNameDisplay.textContent = file.name;
             saveMp3Btn.disabled = false;
-            setProgress(0, 'เลือกไฟล์เสียงแล้ว พร้อมปรับความเร็ว');
+            previewBtn.disabled = false;
+            setProgress(0, 'เลือกไฟล์เสียงแล้ว พร้อมพรีวิวและปรับความเร็ว');
             e.target.value = '';
         });
 
-        // แปลง AudioBuffer เป็นไฟล์ WAV Blob ที่เร่ง/ชะลอความเร็วแล้ว
+        // แปลง AudioBuffer เป็นไฟล์ WAV Blob ที่เร่ง/ชะลอความเร็วและบาลานซ์ความทุ้มแล้ว
         function encodeWavFromAudioBuffer(audioBuffer, onProgress) {
             const numChannels = audioBuffer.numberOfChannels;
             const sampleRate = audioBuffer.sampleRate;
@@ -531,53 +732,267 @@
             return new Blob([buffer], { type: 'audio/wav' });
         }
 
-        async function speedUpAndSaveFile() {
+        // WSOLA (Waveform Similarity Overlap-Add): เปลี่ยนความเร็วโดยคงระดับเสียง (pitch) เดิม
+        // channelsData = อาร์เรย์ของ Float32Array (หนึ่งช่องต่อหนึ่งแชนเนล), rate > 1 = เร็วขึ้น, rate < 1 = ช้าลง
+        async function wsolaTimeStretch(channelsData, sampleRate, rate, onProgress) {
+            const numCh = channelsData.length;
+            const inLen = channelsData[0].length;
+
+            let frameSize = Math.round(sampleRate * 0.032); // เฟรมประมาณ 32 ms
+            if (frameSize % 2 !== 0) frameSize += 1;
+            const synHop = frameSize / 2;                    // synthesis hop (overlap 50%)
+            const anaHop = synHop * rate;                    // analysis hop ตามอัตราความเร็ว
+            const tolerance = Math.round(sampleRate * 0.012); // ช่วงค้นหาจุดต่อเฟรมที่คล้ายกันที่สุด ±12 ms
+            const stride = 4;                                // ข้ามตัวอย่างตอนคำนวณ correlation เพื่อความเร็ว
+
+            const outLen = Math.max(1, Math.ceil(inLen / rate));
+            const padLen = frameSize + tolerance * 2 + synHop;
+
+            // คัดลอกสัญญาณพร้อมเติมศูนย์ท้ายไฟล์ กันอ่านเกินขอบ
+            const padded = channelsData.map((ch) => {
+                const arr = new Float32Array(inLen + padLen);
+                arr.set(ch, 0);
+                return arr;
+            });
+
+            // สัญญาณ mono ใช้หาจุดต่อเฟรม (ทุกแชนเนลใช้จุดเดียวกันเพื่อรักษา phase สเตอริโอ)
+            const mono = new Float32Array(inLen + padLen);
+            for (let ch = 0; ch < numCh; ch++) {
+                const src = padded[ch];
+                for (let i = 0; i < mono.length; i++) mono[i] += src[i] / numCh;
+            }
+
+            // Hann window (แบบ periodic: overlap 50% รวมกันได้ 1 พอดี)
+            const win = new Float32Array(frameSize);
+            for (let i = 0; i < frameSize; i++) {
+                win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / frameSize);
+            }
+
+            const outBufs = [];
+            for (let ch = 0; ch < numCh; ch++) outBufs.push(new Float32Array(outLen + frameSize));
+            const norm = new Float32Array(outLen + frameSize);
+
+            const totalFrames = Math.ceil(outLen / synHop) + 1;
+            let prevSel = 0;
+
+            for (let k = 0; k < totalFrames; k++) {
+                const outStart = k * synHop;
+                if (outStart >= outLen) break;
+
+                let sel = 0;
+                if (k > 0) {
+                    const nominal = Math.round(k * anaHop);
+                    let lo = Math.max(0, nominal - tolerance);
+                    let hi = Math.min(inLen, nominal + tolerance);
+                    if (lo > hi) lo = hi;
+
+                    const refStart = prevSel + synHop; // ส่วนที่ "ควรต่อ" จากเฟรมก่อนหน้าตามธรรมชาติ
+                    let best = -Infinity;
+                    sel = Math.min(Math.max(nominal, lo), hi);
+
+                    for (let c = lo; c <= hi; c++) {
+                        let dot = 0;
+                        let en = 0;
+                        for (let i = 0; i < synHop; i += stride) {
+                            const a = mono[c + i];
+                            dot += a * mono[refStart + i];
+                            en += a * a;
+                        }
+                        const score = dot / Math.sqrt(en + 1e-9);
+                        if (score > best) {
+                            best = score;
+                            sel = c;
+                        }
+                    }
+                }
+
+                for (let i = 0; i < frameSize; i++) {
+                    const o = outStart + i;
+                    if (o >= outLen + frameSize) break;
+                    const w = win[i];
+                    for (let ch = 0; ch < numCh; ch++) {
+                        outBufs[ch][o] += padded[ch][sel + i] * w;
+                    }
+                    norm[o] += w;
+                }
+
+                prevSel = sel;
+
+                if (k % 40 === 0) {
+                    if (onProgress) onProgress(Math.min(1, outStart / outLen));
+                    await new Promise((r) => setTimeout(r, 0)); // คืนเวลาให้ UI อัปเดตแถบความคืบหน้า
+                }
+            }
+
+            // ปรับระดับเสียงตามผลรวม window แล้วตัดให้เหลือความยาวที่ต้องการ
+            const result = [];
+            for (let ch = 0; ch < numCh; ch++) {
+                const out = new Float32Array(outLen);
+                const buf = outBufs[ch];
+                for (let i = 0; i < outLen; i++) {
+                    out[i] = norm[i] > 1e-3 ? buf[i] / norm[i] : 0;
+                }
+                result.push(out);
+            }
+            if (onProgress) onProgress(1);
+            return result;
+        }
+
+        // ประมวลผลเร่ง/ชะลอความเร็ว (คงระดับเสียงเดิมด้วย WSOLA) พร้อมดันเนื้อเสียงให้ทุ้มใหญ่ขึ้นตามเกณฑ์ทีละ 5
+        async function renderProcessedAudioBlob(speedUnits) {
+            const speedRate = (parseFloat(speedUnits) || 100) / 100;
+            const bassSteps = getBassStepsFromSpeed(speedUnits);
+
+            setProgress(10, 'กำลังอ่านข้อมูลไฟล์เสียง...');
+            const arrayBuffer = await currentAudioBlob.arrayBuffer();
+
+            setProgress(30, 'กำลังถอดรหัสเสียง...');
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            const tempCtx = new AudioCtx();
+            const decodedBuffer = await tempCtx.decodeAudioData(arrayBuffer.slice(0));
+            if (typeof tempCtx.close === 'function') {
+                tempCtx.close().catch(() => {});
+            }
+
+            const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+
+            // ขั้นตอนปรับความเร็วแบบคงโทนเสียงเดิม (Time-Scale Modification)
+            let stretchedChannels = [];
+            for (let ch = 0; ch < decodedBuffer.numberOfChannels; ch++) {
+                stretchedChannels.push(decodedBuffer.getChannelData(ch));
+            }
+
+            if (Math.abs(speedRate - 1) > 0.001) {
+                setProgress(40, `กำลังปรับความเร็ว ${speedUnits} (คงโทนเสียงเดิม)...`);
+                stretchedChannels = await wsolaTimeStretch(
+                    stretchedChannels,
+                    decodedBuffer.sampleRate,
+                    speedRate,
+                    (ratio) => {
+                        setProgress(40 + ratio * 30, `กำลังปรับความเร็ว ${speedUnits} (คงโทนเสียงเดิม)...`);
+                    }
+                );
+            }
+
+            setProgress(72, `กำลังบาลานซ์ความทุ้ม (+${bassSteps * 5})...`);
+            const targetLength = Math.max(1, stretchedChannels[0].length);
+            const offlineCtx = new OfflineCtx(
+                decodedBuffer.numberOfChannels,
+                targetLength,
+                decodedBuffer.sampleRate
+            );
+
+            const stretchedBuffer = offlineCtx.createBuffer(
+                decodedBuffer.numberOfChannels,
+                targetLength,
+                decodedBuffer.sampleRate
+            );
+            for (let ch = 0; ch < decodedBuffer.numberOfChannels; ch++) {
+                stretchedBuffer.getChannelData(ch).set(stretchedChannels[ch]);
+            }
+
+            const source = offlineCtx.createBufferSource();
+            source.buffer = stretchedBuffer;
+            source.playbackRate.value = 1; // ไม่เปลี่ยน playbackRate แล้ว เพราะความเร็วถูกปรับด้วย WSOLA ไปก่อนหน้า
+
+            // ดันย่านความถี่ทุ้มและกลางต่ำให้เสียงดูใหญ่ขึ้นและบาลานซ์ขึ้นตามจำนวนก้าวทีละ 5
+            const lowShelf = offlineCtx.createBiquadFilter();
+            lowShelf.type = 'lowshelf';
+            lowShelf.frequency.value = 210;
+            lowShelf.gain.value = Math.min(14, bassSteps * 1.6);
+
+            const lowMidPeak = offlineCtx.createBiquadFilter();
+            lowMidPeak.type = 'peaking';
+            lowMidPeak.frequency.value = 420;
+            lowMidPeak.Q.value = 1.1;
+            lowMidPeak.gain.value = Math.min(8, bassSteps * 0.9);
+
+            const gainNode = offlineCtx.createGain();
+            gainNode.gain.value = 1 + Math.min(0.35, bassSteps * 0.04);
+
+            source.connect(lowShelf);
+            lowShelf.connect(lowMidPeak);
+            lowMidPeak.connect(gainNode);
+            gainNode.connect(offlineCtx.destination);
+            source.start(0);
+
+            const renderedBuffer = await offlineCtx.startRendering();
+
+            setProgress(80, 'กำลังเตรียมไฟล์เสียงที่ปรับแล้ว...');
+            const outputBlob = encodeWavFromAudioBuffer(renderedBuffer, (ratio) => {
+                setProgress(80 + ratio * 18, 'กำลังเตรียมไฟล์เสียงที่ปรับแล้ว...');
+            });
+
+            return outputBlob;
+        }
+
+        async function playPreviewAudio() {
             if (!currentAudioBlob || isProcessing) return;
 
-            const speedRate = parseFloat(speedSlider.value) || 1.0;
+            if (isPreviewPlaying) {
+                stopPreviewPlayback(true);
+                return;
+            }
+
+            const speedUnits = parseFloat(speedSlider.value) || 100;
             isProcessing = true;
             saveMp3Btn.disabled = true;
             pickFileBtn.disabled = true;
+            previewBtn.disabled = true;
 
             try {
-                setProgress(10, 'กำลังอ่านข้อมูลไฟล์เสียง...');
-                const arrayBuffer = await currentAudioBlob.arrayBuffer();
+                const processedBlob = await renderProcessedAudioBlob(speedUnits);
+                stopPreviewPlayback(false);
 
-                setProgress(30, 'กำลังถอดรหัสเสียง...');
-                const AudioCtx = window.AudioContext || window.webkitAudioContext;
-                const tempCtx = new AudioCtx();
-                const decodedBuffer = await tempCtx.decodeAudioData(arrayBuffer.slice(0));
-                if (typeof tempCtx.close === 'function') {
-                    tempCtx.close().catch(() => {});
+                previewBlobUrl = URL.createObjectURL(processedBlob);
+                previewAudioEl = new Audio(previewBlobUrl);
+                isPreviewPlaying = true;
+                previewBtn.textContent = '⏹️ หยุดพรีวิว';
+                setProgress(100, `กำลังเล่นพรีวิว (ความเร็ว ${speedUnits})`);
+
+                previewAudioEl.onended = () => {
+                    stopPreviewPlayback(false);
+                    setProgress(100, 'เล่นพรีวิวเสร็จแล้ว พร้อมบันทึกไฟล์ลงเครื่องค่ะ');
+                };
+
+                previewAudioEl.onerror = () => {
+                    stopPreviewPlayback(false);
+                    setProgress(0, 'ไม่สามารถเล่นพรีวิวเสียงได้ค่ะ');
+                };
+
+                await previewAudioEl.play();
+            } catch (err) {
+                console.error(err);
+                stopPreviewPlayback(false);
+                setProgress(0, `เกิดข้อผิดพลาดตอนพรีวิว: ${err.message || 'ประมวลผลเสียงไม่ได้'}`);
+            } finally {
+                isProcessing = false;
+                pickFileBtn.disabled = false;
+                if (currentAudioBlob) {
+                    saveMp3Btn.disabled = false;
+                    previewBtn.disabled = false;
                 }
+            }
+        }
 
-                setProgress(55, `กำลังปรับความเร็วเสียงเป็น ${speedRate.toFixed(2).replace(/\.00$/, '.0')}x...`);
-                const targetLength = Math.max(1, Math.ceil(decodedBuffer.length / speedRate));
-                const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-                const offlineCtx = new OfflineCtx(
-                    decodedBuffer.numberOfChannels,
-                    targetLength,
-                    decodedBuffer.sampleRate
-                );
+        async function speedUpAndSaveFile(downloadBaseName) {
+            if (!currentAudioBlob || isProcessing) return;
 
-                const source = offlineCtx.createBufferSource();
-                source.buffer = decodedBuffer;
-                source.playbackRate.value = speedRate;
-                source.connect(offlineCtx.destination);
-                source.start(0);
+            stopPreviewPlayback(false);
+            const speedUnits = parseFloat(speedSlider.value) || 100;
+            isProcessing = true;
+            saveMp3Btn.disabled = true;
+            previewBtn.disabled = true;
+            pickFileBtn.disabled = true;
 
-                const renderedBuffer = await offlineCtx.startRendering();
-
-                setProgress(80, 'กำลังเตรียมไฟล์เสียงสำหรับบันทึก...');
-                const outputBlob = encodeWavFromAudioBuffer(renderedBuffer, (ratio) => {
-                    setProgress(80 + ratio * 18, 'กำลังเตรียมไฟล์เสียงสำหรับบันทึก...');
-                });
+            try {
+                const outputBlob = await renderProcessedAudioBlob(speedUnits);
 
                 const downloadUrl = URL.createObjectURL(outputBlob);
                 const link = document.createElement('a');
                 link.style.display = 'none';
                 link.href = downloadUrl;
-                link.download = `${currentAudioName}_${speedRate.toFixed(2).replace(/\.00$/, '.0')}x.mp3`;
+                link.download = `${downloadBaseName}.mp3`;
                 document.body.appendChild(link);
                 link.click();
 
@@ -595,11 +1010,69 @@
                 pickFileBtn.disabled = false;
                 if (currentAudioBlob) {
                     saveMp3Btn.disabled = false;
+                    previewBtn.disabled = false;
                 }
             }
         }
 
-        saveMp3Btn.addEventListener('click', speedUpAndSaveFile);
+        // เปิดหน้าต่างตั้งชื่อไฟล์: ช่องกรอกว่างเปล่า และโฟกัสทันทีเพื่อให้แป้นพิมพ์เด้งขึ้น
+        // (ต้องเรียก focus() ภายในการกดปุ่มโดยตรง มือถือจึงจะยอมเปิดแป้นพิมพ์)
+        function openFilenameModal() {
+            if (!currentAudioBlob || isProcessing) return;
+            stopPreviewPlayback(false);
+            filenameInput.value = '';
+            filenameError.textContent = '';
+            filenameModal.classList.add('show');
+            filenameInput.focus();
+        }
+
+        function closeFilenameModal() {
+            filenameModal.classList.remove('show');
+            filenameInput.blur();
+        }
+
+        function confirmFilenameAndSave() {
+            // ตัดอักขระที่ใช้ตั้งชื่อไฟล์ไม่ได้ และตัด .mp3 ท้ายชื่อที่ผู้ใช้พิมพ์เองออก กันซ้ำ
+            let name = filenameInput.value
+                .replace(/[\\/:*?"<>|]/g, '')
+                .trim()
+                .replace(/\.mp3$/i, '')
+                .trim();
+
+            if (!name) {
+                filenameError.textContent = 'กรุณากรอกชื่อไฟล์ก่อนบันทึก';
+                filenameInput.focus();
+                return;
+            }
+
+            closeFilenameModal();
+            speedUpAndSaveFile(name);
+        }
+
+        filenameConfirmBtn.addEventListener('click', confirmFilenameAndSave);
+        filenameCancelBtn.addEventListener('click', closeFilenameModal);
+
+        filenameInput.addEventListener('input', () => {
+            filenameError.textContent = '';
+        });
+
+        filenameInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                confirmFilenameAndSave();
+            } else if (e.key === 'Escape') {
+                closeFilenameModal();
+            }
+        });
+
+        filenameModal.addEventListener('click', (e) => {
+            if (e.target === filenameModal) {
+                closeFilenameModal();
+            }
+        });
+
+        previewBtn.addEventListener('click', playPreviewAudio);
+        saveMp3Btn.addEventListener('click', openFilenameModal);
 
         window.addEventListener('DOMContentLoaded', () => {
             setSpeedValue(parseFloat(speedSlider.value));

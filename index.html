@@ -1790,160 +1790,200 @@
             pushState();
         }
 
-        // ฟังก์ชันรับข้อความและไฟล์เอกสารที่ส่ง/แชร์มาจากแอป Android (รองรับ URL Params, Android Bridge, Web Share Target & Base64 UTF-8)
-        function handleIncomingShareText() {
-            let sharedResult = "";
+        // ตัวช่วยรับข้อมูลแชร์จาก URL, WebView bridge, Web Share Target และ File Handling
+        const incomingShareParamNames = [
+            'text', 'shared_text', 'sharedText', 'content', 'data', 'extra_text',
+            'body', 'android.intent.extra.TEXT', 'EXTRA_TEXT', 'share_text', 'shared', 'title'
+        ];
+        let incomingShareScriptPromises = {};
 
-            try {
-                // 1. ดักจับข้อความจาก Android Web-to-App Interface (กรณีตัวแปลง APK ฉีดตัวแปรไว้ใน WebView)
-                if (window.Android && typeof window.Android.getSharedText === 'function') {
-                    sharedResult = window.Android.getSharedText();
-                } else if (window.AndroidShareText) {
-                    sharedResult = window.AndroidShareText;
-                } else if (window.sharedText) {
-                    sharedResult = window.sharedText;
-                } else if (window.intentExtraText) {
-                    sharedResult = window.intentExtraText;
+        function loadIncomingShareScript(url, globalName) {
+            if (window[globalName]) return Promise.resolve(window[globalName]);
+            if (!incomingShareScriptPromises[globalName]) {
+                incomingShareScriptPromises[globalName] = new Promise((resolve, reject) => {
+                    const script = document.createElement('script');
+                    script.src = url;
+                    script.onload = () => window[globalName] ? resolve(window[globalName]) : reject(new Error('โหลดตัวอ่านเอกสารไม่สำเร็จ'));
+                    script.onerror = () => reject(new Error('ไม่สามารถเชื่อมต่อเพื่อโหลดตัวอ่านเอกสารได้'));
+                    document.head.appendChild(script);
+                });
+            }
+            return incomingShareScriptPromises[globalName];
+        }
+
+        function decodeIncomingDataUri(uri) {
+            const match = uri.match(/^data:([^,]*?),(.*)$/s);
+            if (!match) return uri;
+            const metadata = match[1];
+            const payload = match[2];
+            if (/;base64/i.test(metadata)) {
+                const binary = atob(payload.replace(/\s/g, ''));
+                const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+                return new TextDecoder().decode(bytes);
+            }
+            return decodeURIComponent(payload.replace(/\+/g, '%20'));
+        }
+
+        function incomingDataUriToFile(uri) {
+            const match = uri.match(/^data:([^,]*?),(.*)$/s);
+            if (!match) return null;
+            const metadata = match[1];
+            const mime = metadata.split(';')[0] || 'text/plain';
+            if (!/application\/pdf|wordprocessingml/i.test(mime)) return null;
+            const payload = match[2];
+            const bytes = /;base64/i.test(metadata)
+                ? Uint8Array.from(atob(payload.replace(/\s/g, '')), char => char.charCodeAt(0))
+                : new TextEncoder().encode(decodeURIComponent(payload.replace(/\+/g, '%20')));
+            const extension = /pdf/i.test(mime) ? 'pdf' : 'docx';
+            return new File([bytes], `shared.${extension}`, { type: mime });
+        }
+
+        async function extractIncomingShareFile(file) {
+            const name = (file && file.name) || 'ไฟล์ที่แชร์';
+            const extension = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+            const type = (file && file.type || '').toLowerCase();
+
+            if (['txt', 'md', 'csv', 'json', 'xml', 'html', 'htm', 'rtf'].includes(extension) || type.startsWith('text/')) {
+                let text = await file.text();
+                if (extension === 'html' || extension === 'htm') {
+                    const doc = new DOMParser().parseFromString(text, 'text/html');
+                    text = doc.body ? doc.body.innerText : text;
+                } else if (extension === 'rtf') {
+                    text = text.replace(/\\par[d]?\b/g, '\n').replace(/\\'[0-9a-f]{2}/gi, '').replace(/\\[a-z]+-?\d* ?/gi, '').replace(/[{}]/g, '').trim();
                 }
-
-                // 2. หากยังไม่ได้ข้อความ ให้ดักจับจาก URL Query String (?...) และ Hash (#...)
-                if (!sharedResult) {
-                    const searchStr = window.location.search;
-                    const hashStr = window.location.hash;
-                    const fullQuery = (searchStr || hashStr || '').replace(/^[?#]/, '');
-
-                    if (fullQuery) {
-                        const urlParams = new URLSearchParams(fullQuery);
-                        const keysToMatch = ['text', 'shared_text', 'sharedText', 'content', 'data', 'extra_text', 'body', 'title', 'file', 'url', 'filepath', 'subject'];
-                        
-                        for (const key of keysToMatch) {
-                            const val = urlParams.get(key);
-                            if (val && val.trim().length > 0) {
-                                sharedResult = val;
-                                break;
-                            }
-                        }
-
-                        // หากค้นหาจาก Key หลักไม่เจอ ให้ดึงจาก Any Key หรือดึงข้อความดิบใน URL
-                        if (!sharedResult) {
-                            for (const [key, val] of urlParams.entries()) {
-                                if (val && val.trim().length > 0) {
-                                    sharedResult = val;
-                                    break;
-                                } else if (key && key.trim().length > 0 && !keysToMatch.includes(key.toLowerCase())) {
-                                    // กรณีตัวแปลง APK ส่งข้อความมาโตๆ โดยไม่มี key=value (เช่น ?ข้อความที่แชร์มา)
-                                    sharedResult = key;
-                                    break;
-                                }
-                            }
-                        }
-
-                        // หาก URLSearchParams ถอดไม่ได้ ให้ถอดรหัสข้อความดิบทั้งหมดใน URL/Hash
-                        if (!sharedResult && fullQuery.length > 0) {
-                            try {
-                                sharedResult = decodeURIComponent(fullQuery);
-                            } catch(e) {
-                                sharedResult = fullQuery;
-                            }
-                        }
-                    }
-                }
-
-                // 3. ประมวลผลและถอดรหัสข้อความ/เนื้อหาไฟล์ที่ดึงมาได้
-                if (sharedResult) {
-                    sharedResult = sharedResult.trim();
-
-                    // กรณีสิ่งที่แชร์มาเป็น Data URI (เช่น data:text/plain;base64,...)
-                    if (sharedResult.startsWith('data:')) {
-                        try {
-                            const base64Parts = sharedResult.split(',');
-                            if (base64Parts.length > 1) {
-                                const base64Str = base64Parts[1];
-                                const binaryStr = atob(base64Str);
-                                const bytes = Uint8Array.from(binaryStr, c => c.charCodeAt(0));
-                                sharedResult = new TextDecoder('utf-8').decode(bytes);
-                            }
-                        } catch(e) {
-                            console.warn('ถอดรหัส Base64 ไม่สำเร็จ:', e);
-                        }
-                    } 
-                    // กรณีแชร์มาเป็น URL/URI ไฟล์เอกสาร (.txt, .md, .csv ฯลฯ)
-                    else if (sharedResult.match(/^https?:\/\//i) || sharedResult.match(/^blob:/i)) {
-                        fetch(sharedResult)
-                            .then(res => res.text())
-                            .then(fetchedText => {
-                                if (fetchedText) {
-                                    inputArea.value = fetchedText;
-                                    processOutput();
-                                    showToast("อ่านไฟล์เอกสารที่แชร์สำเร็จ!");
-                                }
-                            })
-                            .catch(err => console.warn('ไม่สามารถ fetch อ่านไฟล์ได้:', err));
-                        return;
-                    }
-
-                    // ถอดรหัส URL Component ซ้ำเพื่อความชัวร์ เผื่อข้อความถูก URL Encode มาหลายชั้น
-                    if (sharedResult.includes('%')) {
-                        try {
-                            const decodedOnce = decodeURIComponent(sharedResult);
-                            if (decodedOnce !== sharedResult) {
-                                sharedResult = decodedOnce;
-                            }
-                        } catch(e) {}
-                    }
-
-                    // สั่งนำข้อความลงช่องกรอกข้อมูลและแสดงผลทันที
-                    if (sharedResult) {
-                        inputArea.value = sharedResult;
-                        processOutput();
-                        showToast("รับข้อความที่แชร์สำเร็จ!");
-                    }
-                }
-            } catch (e) {
-                console.warn('ไม่สามารถรับข้อมูลที่แชร์เข้ามาได้:', e);
+                return text;
             }
 
-            // 4. รองรับ Web Share Target API & File Handling API
+            if (extension === 'pdf' || type === 'application/pdf') {
+                const pdfjs = await loadIncomingShareScript(
+                    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', 'pdfjsLib'
+                );
+                pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+                const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+                const pages = [];
+                for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+                    const page = await pdf.getPage(pageNumber);
+                    const content = await page.getTextContent();
+                    pages.push(content.items.map(item => item.str).join(' '));
+                }
+                return pages.join('\n\n');
+            }
+
+            if (extension === 'docx' || type.includes('wordprocessingml')) {
+                const mammoth = await loadIncomingShareScript(
+                    'https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js', 'mammoth'
+                );
+                const result = await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+                return result.value || '';
+            }
+
+            throw new Error('รองรับไฟล์ข้อความ, PDF และ DOCX; ไฟล์ DOC เก่า/ไฟล์สแกนที่ไม่มีข้อความยังอ่านไม่ได้');
+        }
+
+        async function receiveSharedContent(payload, successMessage = 'รับข้อมูลที่แชร์เข้ามาสำเร็จ!') {
+            try {
+                let text = '';
+                let file = null;
+
+                if (typeof payload === 'string') {
+                    text = payload;
+                } else if (payload instanceof Blob) {
+                    file = payload;
+                } else if (payload && typeof payload === 'object') {
+                    if (payload.file instanceof Blob) file = payload.file;
+                    else if (Array.isArray(payload.files) && payload.files[0] instanceof Blob) file = payload.files[0];
+                    text = payload.text || payload.shared_text || payload.sharedText || payload.content || payload.body || payload.title || '';
+                }
+
+                if (file) text = await extractIncomingShareFile(file);
+                else if (typeof text === 'string' && text.startsWith('data:')) {
+                    file = incomingDataUriToFile(text);
+                    text = file ? await extractIncomingShareFile(file) : decodeIncomingDataUri(text);
+                }
+
+                if (!text || !String(text).trim()) {
+                    showToast('ไม่พบข้อความในข้อมูลที่แชร์');
+                    return false;
+                }
+
+                inputArea.value = String(text);
+                processOutput();
+                showToast(successMessage);
+                return true;
+            } catch (err) {
+                console.warn('ไม่สามารถอ่านข้อมูลที่แชร์ได้:', err);
+                showToast(err.message || 'ไม่สามารถอ่านข้อมูลที่แชร์ได้');
+                return false;
+            }
+        }
+
+        // เปิดช่องทางให้แอป Web-to-App เรียก window.receiveSharedContent(...) เมื่อรับ Android Intent
+        window.receiveSharedContent = receiveSharedContent;
+
+        function handleIncomingShareText() {
+            const params = new URLSearchParams(window.location.search);
+            const hash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
+            const hashParams = new URLSearchParams(hash.includes('=') ? hash : '');
+            let sharedText = '';
+            let fileUrl = '';
+
+            for (const key of incomingShareParamNames) {
+                sharedText = params.get(key) || hashParams.get(key) || '';
+                if (sharedText) break;
+            }
+            for (const key of ['file', 'url', 'filepath', 'android.intent.extra.STREAM', 'stream']) {
+                fileUrl = params.get(key) || hashParams.get(key) || '';
+                if (fileUrl) break;
+            }
+
+            if (sharedText) {
+                receiveSharedContent(sharedText);
+            } else if (fileUrl && /^data:/i.test(fileUrl)) {
+                receiveSharedContent(fileUrl, 'อ่านไฟล์ข้อความที่แชร์สำเร็จ!');
+            } else if (fileUrl && /^(https?:|blob:)/i.test(fileUrl) && /\.(txt|md|csv|json|xml|html?|rtf|pdf|docx)$/i.test(fileUrl.split(/[?#]/)[0])) {
+                fetch(fileUrl).then(response => {
+                    if (!response.ok) throw new Error('ดาวน์โหลดไฟล์ที่แชร์ไม่สำเร็จ');
+                    return response.blob();
+                }).then(blob => receiveSharedContent(new File([blob], decodeURIComponent(fileUrl.split('/').pop().split(/[?#]/)[0]) || 'shared.txt')))
+                    .catch(err => { console.warn('ไม่สามารถอ่าน URL ไฟล์ที่แชร์ได้:', err); showToast('อ่าน URL ไฟล์ไม่ได้ แอปต้องส่งไฟล์เข้ามาโดยตรง'); });
+            } else if (fileUrl) {
+                // content:// และ file:// ต้องได้รับสิทธิ์จากแอป Android แล้วส่ง File ให้หน้าเว็บผ่าน bridge
+                showToast('แอปต้องส่งไฟล์ที่แชร์เข้ามาให้หน้าเว็บก่อนจึงจะอ่านได้');
+            }
+
+            // รองรับการส่งข้อความ/ไฟล์ผ่าน postMessage จาก WebView wrapper (type: THEMUIZ_SHARE)
+            window.addEventListener('message', event => {
+                const data = event.data;
+                if (data && typeof data === 'object' && data.type === 'THEMUIZ_SHARE') {
+                    receiveSharedContent(data);
+                }
+            });
+
+            // File Handling API ใช้ได้เมื่อแอป/เบราว์เซอร์ได้ลงทะเบียนตัวรับไฟล์ไว้แล้ว
             if ('launchQueue' in window && typeof window.launchQueue.setConsumer === 'function') {
-                window.launchQueue.setConsumer(async (launchParams) => {
+                window.launchQueue.setConsumer(async launchParams => {
                     if (launchParams.files && launchParams.files.length > 0) {
                         try {
-                            const fileHandle = launchParams.files[0];
-                            const file = await fileHandle.getFile();
-                            const text = await file.text();
-                            if (text) {
-                                inputArea.value = text;
-                                processOutput();
-                                showToast("อ่านไฟล์เอกสารที่แชร์สำเร็จ!");
-                            }
+                            const file = await launchParams.files[0].getFile();
+                            await receiveSharedContent(file, 'อ่านไฟล์เอกสารที่แชร์สำเร็จ!');
                         } catch (err) {
                             console.warn('อ่านไฟล์ที่แชร์จาก launchQueue ไม่สำเร็จ:', err);
+                            showToast('อ่านไฟล์ที่แชร์ไม่สำเร็จ');
                         }
                     } else if (launchParams.targetURL) {
-                        const params = new URL(launchParams.targetURL).searchParams;
-                        const text = params.get('text') || params.get('shared_text') || params.get('content') || params.get('data') || params.get('title');
-                        if (text) {
-                            inputArea.value = text;
-                            processOutput();
-                            showToast("รับข้อความที่แชร์เข้ามาสำเร็จ!");
+                        const targetParams = new URL(launchParams.targetURL).searchParams;
+                        for (const key of incomingShareParamNames) {
+                            const text = targetParams.get(key);
+                            if (text) { await receiveSharedContent(text); break; }
                         }
                     }
                 });
             }
         }
 
-        // ดักจับเหตุการณ์เปิดแอป และเหตุการณ์สลับกลับเข้าแอป (เมื่อแอปเปิดค้างไว้ในพื้นหลัง)
         window.addEventListener('DOMContentLoaded', () => {
             pushState();
             handleIncomingShareText();
-        });
-        window.addEventListener('hashchange', handleIncomingShareText);
-        window.addEventListener('popstate', handleIncomingShareText);
-        window.addEventListener('pageshow', handleIncomingShareText);
-        document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') {
-                handleIncomingShareText();
-            }
         });
     </script>
 </body>

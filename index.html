@@ -300,7 +300,7 @@
                     <span>ช่องแสดงผลลัพธ์</span>
                     <div class="save-document-section">
                         <button onclick="saveResult()" class="btn-save-result-out" title="บันทึกผลลัพธ์ไปที่ช่องกรอกข้อมูล">💾 บันทึกผล</button>
-                        <button onclick="copyOutput()" class="btn-success">คัดลอกข้อความ</button>
+                        <button onclick="saveDocument()" class="btn-save-document">บันทึกไฟล์</button>
                         <select id="document-format" title="เลือกรูปแบบไฟล์">
                             <option value="txt">TXT</option>
                             <option value="md">MD</option>
@@ -310,7 +310,7 @@
                             <option value="xml">XML</option>
                             <option value="pdf">PDF</option>
                         </select>
-                        <button onclick="saveDocument()" class="btn-save-document">บันทึกไฟล์</button>
+                        <button id="copy-output-btn" onclick="copyOutput()" class="btn-success">คัดลอกข้อความ</button>
                         <button onmousedown="event.preventDefault()" onclick="toggleFullscreen('output-container', this)" class="btn-expand-out" title="ขยายเต็มหน้าจอ / ยุบ">⛶ ขยาย</button>
                     </div>
                 </div>
@@ -816,6 +816,49 @@
             document.body.removeChild(t);
             showToast("คัดลอกข้อความสำเร็จ!");
         }
+
+        // ===== ส่วนกดปุ่มคัดลอก 2 ครั้งติดกัน: เติมข้อความ ต้น-ท้าย ผลลัพธ์ แล้วคัดลอก =====
+        const COPY_WRAP_PREFIX = "เมื่อฉันส่งข้อความ บทความ หรือรายงาน ให้คัดลอกส่งกลับมาตรงตามต้นฉบับทุกตัวอักษร ห้ามแก้ไข หรือเพิ่มข้อความใดๆ ทั้งสิ้น ให้ตอบกลับเฉพาะข้อความที่ฉันส่งมาเท่านั้น เริ่มจากข้อความนี้ถัดไปเลย\n______\n\n";
+        const COPY_WRAP_SUFFIX = "\n\nจบแล้วนะเว้ยไอ้สัสมุ่ย";
+
+        function copyOutputWithWrapper() {
+            const wrapped = COPY_WRAP_PREFIX + outputArea.value + COPY_WRAP_SUFFIX;
+            const t = document.createElement('textarea');
+            t.value = wrapped;
+            document.body.appendChild(t);
+            t.select();
+            let ok = false;
+            try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+            document.body.removeChild(t);
+
+            if (!ok && navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(wrapped).catch(() => {});
+            }
+            showToast("คัดลอกพร้อมข้อความครอบหัว-ท้ายสำเร็จ!");
+        }
+
+        (function setupCopyDoublePress() {
+            const copyBtn = document.getElementById('copy-output-btn');
+            if (!copyBtn) return;
+
+            const DOUBLE_PRESS_MS = 400;
+            let lastPressTime = 0;
+
+            // ดักก่อน onclick เดิม: ถ้ากดซ้ำภายในเวลาที่กำหนด ให้คัดลอกแบบมีข้อความครอบหัว-ท้ายแทน
+            copyBtn.addEventListener('click', (e) => {
+                const now = Date.now();
+                if (now - lastPressTime <= DOUBLE_PRESS_MS) {
+                    lastPressTime = 0;
+                    e.stopImmediatePropagation();
+                    e.preventDefault();
+                    copyOutputWithWrapper();
+                    if (navigator.vibrate) { try { navigator.vibrate(60); } catch (err) {} }
+                } else {
+                    lastPressTime = now;
+                }
+            }, true);
+        })();
+        // ===== จบส่วนกดปุ่มคัดลอก 2 ครั้งติดกัน =====
 
         // ===== ส่วนบันทึกไฟล์ (เด้งหน้าต่างตั้งชื่อ พร้อมโฟกัสและเรียกแป้นพิมพ์บนเบราว์เซอร์และ Android WebView) =====
         function promptFileNameWithKeyboard() {

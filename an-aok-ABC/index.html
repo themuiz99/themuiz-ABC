@@ -153,6 +153,33 @@
             // ตัวแปรสำหรับเช็คว่ากำลังดาวน์โหลดอยู่ไหม จะได้ไม่กดซ้ำ
             let isDownloading = false;
 
+            const BOOKMARK_STORAGE_KEY = 'themuiz_tts_bookmark';
+            let hasActiveSession = false;
+
+            function saveReadingBookmark(indexOverride = null) {
+                if (!Array.isArray(currentTextArray) || currentTextArray.length === 0) return;
+                const targetIndex = indexOverride !== null ? indexOverride : currentIndex;
+                if (targetIndex < 0 || targetIndex >= currentTextArray.length) return;
+                try {
+                    localStorage.setItem(BOOKMARK_STORAGE_KEY, JSON.stringify({
+                        rawText: speechText.value,
+                        chunks: currentTextArray,
+                        index: targetIndex,
+                        updatedAt: Date.now()
+                    }));
+                } catch (e) {
+                    console.warn('ไม่สามารถบันทึกตำแหน่งที่อ่านค้างไว้ลง localStorage ได้:', e);
+                }
+            }
+
+            function clearReadingBookmark() {
+                try {
+                    localStorage.removeItem(BOOKMARK_STORAGE_KEY);
+                } catch (e) {
+                    console.warn('ไม่สามารถลบตำแหน่งที่อ่านค้างไว้จาก localStorage ได้:', e);
+                }
+            }
+
             // ดึงข้อความยาวๆ ที่ฝากไว้จาก localStorage ก่อน แล้วค่อย fallback ไปดู URL Parameter (?text=...)
             let storedText = null;
             try {
@@ -176,6 +203,28 @@
                 charCount.textContent = speechText.value.length;
             }
 
+            // ตรวจสอบตำแหน่งที่เคยอ่านค้างไว้ในเครื่อง
+            try {
+                const rawBookmark = localStorage.getItem(BOOKMARK_STORAGE_KEY);
+                if (rawBookmark) {
+                    const bookmark = JSON.parse(rawBookmark);
+                    if (bookmark && Array.isArray(bookmark.chunks) && bookmark.chunks.length > 0 && typeof bookmark.index === 'number') {
+                        const safeIndex = Math.min(Math.max(0, bookmark.index), bookmark.chunks.length - 1);
+                        if (!speechText.value && typeof bookmark.rawText === 'string' && bookmark.rawText) {
+                            speechText.value = bookmark.rawText;
+                            charCount.textContent = speechText.value.length;
+                        }
+                        currentTextArray = bookmark.chunks;
+                        currentIndex = safeIndex;
+                        isPaused = true;
+                        hasActiveSession = true;
+                        statusMessage.textContent = `หยุดค้างไว้ที่ท่อน ${safeIndex + 1}/${bookmark.chunks.length} กดอ่านต่อได้เลยค่ะ`;
+                    }
+                }
+            } catch (e) {
+                console.warn('ไม่สามารถอ่านตำแหน่งที่ค้างไว้จาก localStorage ได้:', e);
+            }
+
             // อัปเดตจำนวนตัวอักษร
             speechText.addEventListener('input', () => {
                 charCount.textContent = speechText.value.length;
@@ -191,6 +240,7 @@
                 if (resetIndex) {
                     isPaused = false;
                     currentIndex = 0;
+                    hasActiveSession = false;
                 }
             }
 
@@ -206,9 +256,14 @@
                     statusMessage.textContent = 'อ่านจบแล้วค่ะ!';
                     isPaused = false;
                     currentIndex = 0;
+                    hasActiveSession = false;
+                    clearReadingBookmark();
                     return;
                 }
                 currentIndex = index;
+                hasActiveSession = true;
+                saveReadingBookmark(currentIndex);
+                statusMessage.textContent = `กำลังอ่านออกเสียง... (ท่อน ${currentIndex + 1}/${currentTextArray.length})`;
                 responsiveVoice.speak(currentTextArray[currentIndex], selectedVoice, {
                     rate: currentRate,
                     onend: () => { 
@@ -217,19 +272,28 @@
                 });
             }
 
-            // ฟังสด (เหมือนเดิม)
+            // ฟังสด
             speakButton.addEventListener('click', () => {
                 if (isDownloading) return; // ถ้าโหลดไฟล์อยู่ ห้ามกดฟังสดเดี๋ยวระบบชนกัน
                 if (typeof responsiveVoice === 'undefined') return;
                 const filteredText = filterTextToSpeak(speechText.value.trim());
                 if (!filteredText) { statusMessage.textContent = 'กรุณาพิมพ์ข้อความก่อนนะจ๊ะ!'; return; }
 
-                currentTextArray = filteredText.split(/([。！？.!?\n])/).filter(s => s.trim().length > 0);
-                if (currentTextArray.length === 0) currentTextArray = [filteredText];
+                const newChunks = filteredText.split(/([。！？.!?\n])/).filter(s => s.trim().length > 0);
+                const preparedChunks = newChunks.length === 0 ? [filteredText] : newChunks;
 
-                stopSpeaking();
-                statusMessage.textContent = 'กำลังอ่านออกเสียง...';
-                playFromIndex(0);
+                const isSameChunks = currentTextArray.length === preparedChunks.length &&
+                    currentTextArray.every((chunk, idx) => chunk === preparedChunks[idx]);
+
+                let startIndex = 0;
+                if (isSameChunks && isPaused && currentIndex > 0 && currentIndex < preparedChunks.length) {
+                    startIndex = currentIndex;
+                }
+
+                currentTextArray = preparedChunks;
+                stopSpeaking(false);
+                isPaused = false;
+                playFromIndex(startIndex);
             });
 
             pauseButton.addEventListener('click', () => {
@@ -238,12 +302,37 @@
                 if (responsiveVoice.isPlaying()) {
                     responsiveVoice.cancel();
                     isPaused = true;
-                    statusMessage.textContent = 'หยุดพักแล้วค่ะ';
-                } else if (isPaused) {
+                    saveReadingBookmark(currentIndex);
+                    statusMessage.textContent = `หยุดพักไว้ที่ท่อน ${currentIndex + 1}/${currentTextArray.length} ค่ะ`;
+                } else if (isPaused || hasActiveSession) {
                     isPaused = false;
-                    statusMessage.textContent = 'กำลังอ่านต่อค่ะ...';
                     playFromIndex(currentIndex);
                 }
+            });
+
+            function handleInterruption() {
+                if (!isDownloading && hasActiveSession && currentTextArray.length > 0) {
+                    isPaused = true;
+                    saveReadingBookmark(currentIndex);
+                    statusMessage.textContent = `หยุดค้างไว้ที่ท่อน ${currentIndex + 1}/${currentTextArray.length} กดอ่านต่อได้เลยค่ะ`;
+                }
+            }
+
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'hidden') {
+                    handleInterruption();
+                } else if (document.visibilityState === 'visible' && !isDownloading && hasActiveSession && currentTextArray.length > 0) {
+                    const isActuallyPlaying = typeof responsiveVoice !== 'undefined' && responsiveVoice.isPlaying();
+                    if (!isActuallyPlaying) {
+                        isPaused = true;
+                        saveReadingBookmark(currentIndex);
+                        statusMessage.textContent = `หยุดค้างไว้ที่ท่อน ${currentIndex + 1}/${currentTextArray.length} กดอ่านต่อได้เลยค่ะ`;
+                    }
+                }
+            });
+
+            window.addEventListener('pagehide', () => {
+                handleInterruption();
             });
 
             // หั่นข้อความยาวๆ เป็นท่อนเล็กๆ ท่อนละไม่เกิน maxLen ตัวอักษร (แบบเดียวกับโค้ดตัวอย่าง)
@@ -369,7 +458,9 @@
 
             clearButton.addEventListener('click', () => { 
                 if (isDownloading) return;
-                stopSpeaking(); 
+                stopSpeaking(true);
+                currentTextArray = [];
+                clearReadingBookmark();
                 speechText.value = ''; 
                 charCount.textContent = '0';
                 statusMessage.textContent = 'ล้างข้อความเรียบร้อยค่ะ'; 

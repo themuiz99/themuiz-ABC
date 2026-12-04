@@ -413,16 +413,27 @@
     <script>
         function openOldVoiceVersion() {
             const rawText = outputArea.value || inputArea.value || '';
-            const baseUrl = 'https://themuiz99.github.io/themuiz-ABC-an-aok-seang/';
-            const targetUrl = rawText ? `${baseUrl}?text=${encodeURIComponent(rawText)}` : baseUrl;
-            
+            const targetUrl = new URL('./an-aok-ABC/', window.location.href).href;
+
+            try {
+                if (rawText) {
+                    localStorage.setItem('themuiz_old_voice_text', rawText);
+                    localStorage.setItem('themuiz_old_voice_ts', String(Date.now()));
+                } else {
+                    localStorage.removeItem('themuiz_old_voice_text');
+                    localStorage.removeItem('themuiz_old_voice_ts');
+                }
+            } catch (e) {
+                console.warn('ไม่สามารถบันทึกข้อความลง localStorage ได้:', e);
+            }
+
             // 1. ลองใช้วิธีเปลี่ยน URL หน้าเดิมตามปกติ
             window.location.href = targetUrl;
 
             // 2. หากเปิดในแอป Web-to-App แล้ว WebView บล็อกไม่ยอมให้เปลี่ยน URL
             // ระบบจะเรียกเบราว์เซอร์หลักของสมาร์ทโฟนขึ้นมาเปิดเว็บทันทีให้อัตโนมัติ
             setTimeout(() => {
-                if (!window.location.href.includes('themuiz-ABC-an-aok-seang')) {
+                if (!window.location.href.includes('an-aok-ABC')) {
                     window.open(targetUrl, '_system') || window.open(targetUrl, '_blank');
                 }
             }, 300);

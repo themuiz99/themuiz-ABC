@@ -413,7 +413,7 @@
     <script>
         function openOldVoiceVersion() {
             const rawText = outputArea.value || inputArea.value || '';
-            const baseUrl = 'https://themuiz99.github.io/an-aok-seang2/';
+            const baseUrl = 'https://themuiz99.github.io/themuiz-ABC-an-aok-seang/';
             const targetUrl = rawText ? `${baseUrl}?text=${encodeURIComponent(rawText)}` : baseUrl;
             
             // 1. ลองใช้วิธีเปลี่ยน URL หน้าเดิมตามปกติ
@@ -422,7 +422,7 @@
             // 2. หากเปิดในแอป Web-to-App แล้ว WebView บล็อกไม่ยอมให้เปลี่ยน URL
             // ระบบจะเรียกเบราว์เซอร์หลักของสมาร์ทโฟนขึ้นมาเปิดเว็บทันทีให้อัตโนมัติ
             setTimeout(() => {
-                if (!window.location.href.includes('an-aok-seang2')) {
+                if (!window.location.href.includes('themuiz-ABC-an-aok-seang')) {
                     window.open(targetUrl, '_system') || window.open(targetUrl, '_blank');
                 }
             }, 300);

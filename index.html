@@ -741,6 +741,40 @@
             document.getElementById('confirmModal').style.display = 'none';
         }
 
+        function clearAllThreePagesMemory() {
+            try {
+                localStorage.removeItem('themuiz_old_voice_text');
+                localStorage.removeItem('themuiz_old_voice_ts');
+                localStorage.removeItem('themuiz_tts_bookmark');
+            } catch (e) {
+                console.warn('ไม่สามารถล้าง localStorage ได้:', e);
+            }
+
+            try {
+                if ('indexedDB' in window) {
+                    const dbName = 'TheMuiZAudioBridgeDB';
+                    const storeName = 'pendingAudioStore';
+                    const recordKey = 'latestVoiceBundle';
+                    const req = indexedDB.open(dbName, 1);
+                    req.onupgradeneeded = (event) => {
+                        const db = event.target.result;
+                        if (!db.objectStoreNames.contains(storeName)) {
+                            db.createObjectStore(storeName);
+                        }
+                    };
+                    req.onsuccess = (event) => {
+                        const db = event.target.result;
+                        if (db.objectStoreNames.contains(storeName)) {
+                            const tx = db.transaction(storeName, 'readwrite');
+                            tx.objectStore(storeName).delete(recordKey);
+                        }
+                    };
+                }
+            } catch (e) {
+                console.warn('ไม่สามารถล้าง IndexedDB ของหน้าเร่งเสียงได้:', e);
+            }
+        }
+
         function executeClearText() {
             closeConfirmModal();
             stopSpeaking(true);
@@ -750,6 +784,7 @@
                 preloadAbortController.abort();
                 preloadAbortController = null;
             }
+            clearAllThreePagesMemory();
 
             historyStack = [];
             historyIndex = -1;

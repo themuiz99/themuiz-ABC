@@ -367,6 +367,7 @@
                 <button class="tool-btn" onclick="applyTool('removeReferencesAll')" style="grid-column: span 2; background: #7c3aed;">ลบแหล่งอ้างอิงAll</button>
                 <button class="tool-btn btn-c20" onclick="applyTool('convertNumbersToThaiText')" style="grid-column: span 2;">แปลงเป็นตัวอักษรทั้งหมด</button>
                 <button class="tool-btn" onclick="applyTool('convertToPlainText')" style="grid-column: span 2; background: #5EAA13;">แปลงเป็นข้อความ Plain Text</button>
+                <button class="tool-btn" onclick="openOldVoiceVersion()" style="grid-column: span 2; background: #000000; color: #ffffff; border: 1px solid #444444;">อ่านออกเสียง(รุ่นเก่า)</button>
             </div>
         </div>
     </div>
@@ -410,6 +411,23 @@
     <div id="toast">คัดลอกข้อความสำเร็จ!</div>
 
     <script>
+        function openOldVoiceVersion() {
+            const rawText = outputArea.value || inputArea.value || '';
+            const baseUrl = 'https://themuiz99.github.io/an-aok-seang2/';
+            const targetUrl = rawText ? `${baseUrl}?text=${encodeURIComponent(rawText)}` : baseUrl;
+            
+            // 1. ลองใช้วิธีเปลี่ยน URL หน้าเดิมตามปกติ
+            window.location.href = targetUrl;
+
+            // 2. หากเปิดในแอป Web-to-App แล้ว WebView บล็อกไม่ยอมให้เปลี่ยน URL
+            // ระบบจะเรียกเบราว์เซอร์หลักของสมาร์ทโฟนขึ้นมาเปิดเว็บทันทีให้อัตโนมัติ
+            setTimeout(() => {
+                if (!window.location.href.includes('an-aok-seang2')) {
+                    window.open(targetUrl, '_system') || window.open(targetUrl, '_blank');
+                }
+            }, 300);
+        }
+
         const inputArea = document.getElementById('input-text');
         const outputArea = document.getElementById('output-text');
         const customRemoveInput = document.getElementById('custom-remove-input');

@@ -158,10 +158,25 @@
             // ตัวแปรสำหรับเช็คว่ากำลังดาวน์โหลดอยู่ไหม จะได้ไม่กดซ้ำ
             let isDownloading = false;
 
-            // ตรวจจับข้อความจาก URL Parameter (?text=...) มาใส่ในช่องกรอกข้อมูลให้อัตโนมัติ
+            // ดึงข้อความยาวๆ ที่ฝากไว้จาก localStorage ก่อน แล้วค่อย fallback ไปดู URL Parameter (?text=...)
+            let storedText = null;
+            try {
+                storedText = localStorage.getItem('themuiz_old_voice_text');
+                if (storedText !== null) {
+                    localStorage.removeItem('themuiz_old_voice_text');
+                    localStorage.removeItem('themuiz_old_voice_ts');
+                }
+            } catch (e) {
+                console.warn('ไม่สามารถอ่านข้อความจาก localStorage ได้:', e);
+            }
+
             const urlParams = new URLSearchParams(window.location.search);
             const passedText = urlParams.get('text');
-            if (passedText !== null) {
+
+            if (storedText !== null && storedText !== '') {
+                speechText.value = storedText;
+                charCount.textContent = speechText.value.length;
+            } else if (passedText !== null) {
                 speechText.value = passedText;
                 charCount.textContent = speechText.value.length;
             }

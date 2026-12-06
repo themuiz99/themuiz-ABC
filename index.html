@@ -8,6 +8,10 @@
     
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script id="voice-female" src="https://code.responsivevoice.org/responsivevoice.js?key=Negu9VLC"></script>
+    <!-- ตัวอ่านเนื้อหาไฟล์เอกสาร: DOCX/XLSX/PPTX/ODT ใช้ JSZip, PDF ใช้ pdf.js -->
+    <!-- ถ้าอินเทอร์เน็ตหลุด ไฟล์ TXT/MD/CSV/JSON/HTML/XML ยังอ่านได้ปกติ ส่วน DOCX/PDF ต้องมีเน็ตอย่างน้อยครั้งแรก -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 
     <style>
         :root {
@@ -262,7 +266,7 @@
                     <span>ช่องกรอกข้อมูล</span>
                     <div class="btn-group-small">
                         <button onclick="document.getElementById('file-upload').click()" class="btn-upload">📂 อัปโหลด</button>
-                        <input type="file" id="file-upload" accept=".txt,.md,.csv,.html,.json,.xml" style="display: none;" onchange="handleFileUpload(event)">
+                        <input type="file" id="file-upload" accept=".txt,.md,.markdown,.csv,.tsv,.log,.html,.htm,.json,.xml,.docx,.pdf,.xlsx,.pptx,.odt,.ods" style="display: none;" onchange="handleFileUpload(event)">
                         
                         <button onmousedown="event.preventDefault()" onclick="toggleFullscreen('input-container', this)" class="btn-expand" title="ขยายเต็มหน้าจอ / ยุบ">⛶ ขยาย</button>
                         <button onclick="undo()" class="btn-undo" title="ย้อนกลับ (พลิกหนังสือถอยหลัง)">⬅️ ย้อน</button>
@@ -1107,17 +1111,15 @@
         }
         // ===== จบส่วนบันทึกไฟล์ =====
 
-        function handleFileUpload(event) {
-            const file = event.target.files[0];
+        async function handleFileUpload(event) {
+            const file = event.target.files && event.target.files[0];
             if (!file) return;
-
-            const reader = new FileReader();
-            reader.onload = function(e) {
-                inputArea.value = e.target.result;
-                processOutput();
+            try {
+                // ใช้ตัวอ่านเดียวกับระบบรับแชร์ (รองรับ TXT/MD/CSV/JSON/XML/HTML/DOCX/XLSX/PPTX/PDF/ODT)
+                await applySharedBlob(file, file.name, file.type);
+            } finally {
                 event.target.value = '';
-            };
-            reader.readAsText(file);
+            }
         }
 
         const keepAliveAudio = document.getElementById('keepAliveAudio');
@@ -1790,103 +1792,684 @@
             pushState();
         }
 
-        // ฟังก์ชันรับข้อความและไฟล์เอกสารที่ส่ง/แชร์มาจากแอป Android (รองรับ URL Params, Web Share Target & File Handling API)
-        function handleIncomingShareText() {
-            try {
-                const urlParams = new URLSearchParams(window.location.search);
-                let sharedText = urlParams.get('text') || 
-                                 urlParams.get('shared_text') || 
-                                 urlParams.get('sharedText') || 
-                                 urlParams.get('content') || 
-                                 urlParams.get('data') || 
-                                 urlParams.get('extra_text') || 
-                                 urlParams.get('body') ||
-                                 urlParams.get('title');
+        /* =====================================================================
+           ส่วนรับข้อมูลที่แชร์มาจากแอป Android — Share Receiver v2
+           ---------------------------------------------------------------------
+           ช่องทางที่รองรับ
+             1) JS Bridge : window.TheMuizShare.*  (แนะนำสำหรับข้อความยาว/ไฟล์เอกสาร)
+             2) URL Query : ?text=... , ?b64=... , ?sharejson=...
+             3) postMessage จาก WebView
+             4) File Handling API (launchQueue) และการลากไฟล์มาวางในหน้าเว็บ
+           ===================================================================== */
 
-                let fileUrl = urlParams.get('file') || urlParams.get('url') || urlParams.get('filepath');
+        const SHARE_PENDING_KEY = 'themuiz_pending_share_v2';
+        const SHARE_MAX_CHARS = 50 * 1024 * 1024;       // 50 ล้านตัวอักษร
+        const SHARE_MAX_FILE_BYTES = 60 * 1024 * 1024;  // 60 MB ต่อไฟล์
+        const SHARE_PENDING_LIMIT = 2000000;            // เก็บกู้คืนได้สูงสุด 2 ล้านตัวอักษร
 
-                // 1. กรณีแชร์เป็นไฟล์เอกสารผ่าน URL/URI (เช่น data:, blob: หรือพาธไฟล์เอกสาร)
-                if (!sharedText && fileUrl && (fileUrl.startsWith('data:') || fileUrl.startsWith('blob:') || fileUrl.match(/\.(txt|md|csv|json|html|xml)$/i))) {
-                    fetch(fileUrl)
-                        .then(res => res.text())
-                        .then(text => {
-                            if (text) {
-                                inputArea.value = text;
-                                processOutput();
-                                showToast("อ่านไฟล์เอกสารที่แชร์สำเร็จ!");
-                            }
-                        })
-                        .catch(err => console.warn('ไม่สามารถอ่านไฟล์จาก URL ที่แชร์ได้:', err));
-                    return;
+        const shareChunkStore = new Map();
+        let shareInitialized = false;
+
+        /* ---------- ตัวช่วยทั่วไป ---------- */
+
+        function getFileExt(name) {
+            const m = /\.([a-z0-9]{1,8})$/i.exec(String(name || '').trim());
+            return m ? m[1].toLowerCase() : '';
+        }
+
+        const TEXT_EXTENSIONS = ['txt', 'text', 'md', 'markdown', 'csv', 'tsv', 'json', 'jsonl', 'xml',
+            'html', 'htm', 'xhtml', 'log', 'ini', 'cfg', 'conf', 'yaml', 'yml', 'js', 'mjs', 'css',
+            'py', 'java', 'kt', 'kts', 'sql', 'srt', 'vtt', 'tex', 'php', 'ts', 'tsx', 'jsx', 'c',
+            'cpp', 'h', 'cs', 'rb', 'go', 'swift', 'dart', 'bat', 'sh', 'ps1', 'properties', 'gpx', 'kml'];
+
+        function isTextFile(name, mime) {
+            const ext = getFileExt(name);
+            if (ext && TEXT_EXTENSIONS.includes(ext)) return true;
+            const m = String(mime || '').toLowerCase();
+            if (m.startsWith('text/')) return true;
+            return /(json|xml|csv|x-yaml|javascript|ecmascript)/.test(m);
+        }
+
+        function decodeXmlEntities(str) {
+            return String(str)
+                .replace(/&#x([0-9a-f]+);/gi, (m, h) => {
+                    try { return String.fromCodePoint(parseInt(h, 16)); } catch (e) { return m; }
+                })
+                .replace(/&#(\d+);/g, (m, d) => {
+                    try { return String.fromCodePoint(parseInt(d, 10)); } catch (e) { return m; }
+                })
+                .replace(/&lt;/g, '<')
+                .replace(/&gt;/g, '>')
+                .replace(/&quot;/g, '"')
+                .replace(/&apos;/g, "'")
+                .replace(/&nbsp;/g, ' ')
+                .replace(/&amp;/g, '&');
+        }
+
+        function splitDataUrl(url) {
+            const s = String(url || '');
+            const m = /^data:([^,]*?),(.*)$/s.exec(s);
+            if (!m) return { meta: '', data: s, isBase64: false };
+            return { meta: m[1] || '', data: m[2] || '', isBase64: /;base64/i.test(m[1] || '') };
+        }
+
+        // แปลง base64 / base64url / data URL เป็นไบต์ (รองรับสตริงยาวแบบแบ่งช่วง)
+        function base64ToBytes(b64) {
+            let s = String(b64 || '').trim();
+            if (!s) return new Uint8Array(0);
+            if (s.startsWith('data:')) s = splitDataUrl(s).data;
+            s = s.replace(/-/g, '+').replace(/_/g, '/').replace(/\s+/g, '');
+            while (s.length % 4 !== 0) s += '=';
+            const CHUNK = 32768; // ต้องหารด้วย 4 ลงตัว
+            const parts = [];
+            for (let i = 0; i < s.length; i += CHUNK) {
+                const bin = atob(s.slice(i, i + CHUNK));
+                const arr = new Uint8Array(bin.length);
+                for (let j = 0; j < bin.length; j++) arr[j] = bin.charCodeAt(j);
+                parts.push(arr);
+            }
+            const total = parts.reduce((n, p) => n + p.length, 0);
+            const out = new Uint8Array(total);
+            let off = 0;
+            for (const p of parts) { out.set(p, off); off += p.length; }
+            return out;
+        }
+
+        // แปลงไบต์เป็นข้อความ โดยเดาการเข้ารหัส (UTF-8 ก่อน ถ้าเพี้ยนค่อยลอง Windows-874 สำหรับภาษาไทย)
+        function bytesToText(bytes) {
+            let b = bytes;
+            if (b.length >= 3 && b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) b = b.subarray(3);
+            if (b.length >= 2 && b[0] === 0xFF && b[1] === 0xFE) {
+                try { return new TextDecoder('utf-16le').decode(b.subarray(2)); } catch (e) {}
+            }
+            if (b.length >= 2 && b[0] === 0xFE && b[1] === 0xFF) {
+                try { return new TextDecoder('utf-16be').decode(b.subarray(2)); } catch (e) {}
+            }
+            let best = '';
+            let bestBad = Infinity;
+            for (const enc of ['utf-8', 'windows-874']) {
+                let out;
+                try { out = new TextDecoder(enc).decode(b); } catch (e) { continue; }
+                const bad = (out.match(/\uFFFD/g) || []).length;
+                if (bad < bestBad) {
+                    bestBad = bad;
+                    best = out;
+                    if (bad === 0) break;
                 }
+            }
+            return best;
+        }
 
-                // 2. กรณีแอป Web-to-App ส่งข้อมูลข้อความหรือ Data URI ของไฟล์มาทาง параметр อื่นๆ
-                if (!sharedText && window.location.search && !fileUrl) {
-                    for (const [key, value] of urlParams.entries()) {
-                        if (value && value.trim().length > 0) {
-                            sharedText = value;
-                            break;
-                        }
-                    }
+        // ถอดข้อความจาก base64 ที่ส่งมาทาง URL ได้อย่างปลอดภัย
+        // (ตัวอักษร + ใน query string มักถูกแปลงเป็นช่องว่าง จึงต้องลองกู้คืนทั้ง 2 แบบ)
+        function decodeBase64TextLenient(b64) {
+            const raw = String(b64 || '');
+            const candidates = /[ \n\r\t]/.test(raw)
+                ? [raw.replace(/ /g, '+'), raw.replace(/\s+/g, '')]
+                : [raw];
+            let bestText = '';
+            let bestBytes = null;
+            let bestBad = Infinity;
+            for (const cand of candidates) {
+                let bytes;
+                try { bytes = base64ToBytes(cand); } catch (e) { continue; }
+                if (!bytes.length) continue;
+                let text;
+                try {
+                    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+                    return text; // UTF-8 ถูกต้องสมบูรณ์ ถือว่าใช่เลย
+                } catch (e) {
+                    text = new TextDecoder('utf-8').decode(bytes);
                 }
+                const bad = (text.match(/\uFFFD/g) || []).length;
+                if (bad < bestBad) {
+                    bestBad = bad;
+                    bestText = text;
+                    bestBytes = bytes;
+                }
+            }
+            if (!bestBytes) return '';
+            return bestBad === 0 ? bestText : bytesToText(bestBytes);
+        }
 
-                if (sharedText) {
-                    // หากสิ่งที่แชร์มาเป็น Data URI ของไฟล์ข้อความ ให้แปลงเป็นข้อความล้วนก่อนวางลงช่องกรอก
-                    if (sharedText.startsWith('data:text/') || sharedText.startsWith('data:application/')) {
-                        try {
-                            const base64Data = sharedText.split(',')[1];
-                            const decodedText = decodeURIComponent(escape(atob(base64Data)));
-                            inputArea.value = decodedText;
-                        } catch(e) {
-                            inputArea.value = sharedText;
-                        }
-                    } else {
-                        inputArea.value = sharedText;
-                    }
-                    processOutput();
-                    showToast("รับข้อความที่แชร์เข้ามาสำเร็จ!");
+        /* ---------- ตัวอ่านเนื้อหาจากไฟล์เอกสาร ---------- */
+
+        function xmlDocxToText(xml) {
+            let s = String(xml);
+            s = s.replace(/<w:instrText[^>]*>[\s\S]*?<\/w:instrText>/g, '');
+            s = s.replace(/<w:tab\b[^>]*\/>/g, '\t');
+            s = s.replace(/<w:br\b[^>]*\/>|<w:cr\b[^>]*\/>/g, '\n');
+            s = s.replace(/<\/w:p>/g, '\n');
+            s = s.replace(/<\/w:tc>/g, '\t');
+            s = s.replace(/<[^>]+>/g, '');
+            return decodeXmlEntities(s)
+                .replace(/[ \t]+\n/g, '\n')
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+        }
+
+        async function extractDocxText(bytes) {
+            if (!window.JSZip) throw new Error('ตัวอ่าน DOCX ยังโหลดไม่สำเร็จ ต้องต่ออินเทอร์เน็ตอย่างน้อย 1 ครั้ง');
+            const zip = await JSZip.loadAsync(bytes);
+            let part = zip.file('word/document.xml');
+            if (!part) {
+                const found = zip.file(/word\/document\d*\.xml$/);
+                if (found && found.length) part = found[0];
+            }
+            if (!part) throw new Error('ไม่พบเนื้อหาข้อความในไฟล์ DOCX นี้');
+            return xmlDocxToText(await part.async('string'));
+        }
+
+        function xmlOdtToText(xml) {
+            let s = String(xml);
+            s = s.replace(/<text:tab[^>]*\/>/g, '\t');
+            s = s.replace(/<text:line-break[^>]*\/>/g, '\n');
+            s = s.replace(/<text:s[^>]*\/>/g, ' ');
+            s = s.replace(/<\/table:table-cell>/g, '\t');
+            s = s.replace(/<\/(?:text:p|text:h|table:table-row)>/g, '\n');
+            s = s.replace(/<[^>]+>/g, '');
+            return decodeXmlEntities(s).replace(/\n{3,}/g, '\n\n').trim();
+        }
+
+        async function extractOdtText(bytes) {
+            if (!window.JSZip) throw new Error('ตัวอ่าน ODT ยังโหลดไม่สำเร็จ ต้องต่ออินเทอร์เน็ตอย่างน้อย 1 ครั้ง');
+            const zip = await JSZip.loadAsync(bytes);
+            const part = zip.file('content.xml');
+            if (!part) throw new Error('ไม่พบเนื้อหาข้อความในไฟล์ ODT นี้');
+            return xmlOdtToText(await part.async('string'));
+        }
+
+        async function extractXlsxText(bytes) {
+            if (!window.JSZip) throw new Error('ตัวอ่าน XLSX ยังโหลดไม่สำเร็จ ต้องต่ออินเทอร์เน็ตอย่างน้อย 1 ครั้ง');
+            const zip = await JSZip.loadAsync(bytes);
+
+            const shared = [];
+            const ssFile = zip.file('xl/sharedStrings.xml');
+            if (ssFile) {
+                const xml = await ssFile.async('string');
+                const items = xml.split(/<si\b[^>]*>/).slice(1);
+                for (const item of items) {
+                    const body = item.split('</si>')[0];
+                    const texts = [];
+                    body.replace(/<t\b[^>]*>([\s\S]*?)<\/t>/g, (m, t) => { texts.push(decodeXmlEntities(t)); return m; });
+                    shared.push(texts.join(''));
                 }
-            } catch (e) {
-                console.warn('ไม่สามารถรับข้อมูลที่แชร์เข้ามาได้:', e);
             }
 
-            // 3. รองรับ Web Share Target API & File Handling API (สำหรับไฟล์เอกสารที่ถูกแชร์มาโดยตรง)
+            const sheetNames = Object.keys(zip.files)
+                .filter(n => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))
+                .sort((a, b) => {
+                    const na = parseInt((a.match(/(\d+)\.xml$/) || [0, 0])[1], 10);
+                    const nb = parseInt((b.match(/(\d+)\.xml$/) || [0, 0])[1], 10);
+                    return na - nb;
+                });
+
+            const sheets = [];
+            for (const name of sheetNames) {
+                const xml = await zip.file(name).async('string');
+                const rows = xml.split(/<row\b/).slice(1);
+                const lines = [];
+                for (const row of rows) {
+                    const vals = [];
+                    row.replace(/<c\b([^>]*?)>([\s\S]*?)<\/c>|<c\b([^>]*?)\/>/g, (m, attrs1, body, attrs2) => {
+                        const a = attrs1 || attrs2 || '';
+                        const type = (a.match(/\bt="([^"]*)"/) || [])[1] || '';
+                        let val = '';
+                        if (body) {
+                            const v = (body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/) || [])[1];
+                            const inline = (body.match(/<t\b[^>]*>([\s\S]*?)<\/t>/) || [])[1];
+                            if (type === 's' && v != null) val = shared[parseInt(v, 10)] || '';
+                            else if (inline != null) val = decodeXmlEntities(inline);
+                            else if (v != null) val = decodeXmlEntities(v);
+                        }
+                        vals.push(val.replace(/[\t\r\n]+/g, ' '));
+                        return m;
+                    });
+                    if (vals.some(v => v !== '')) lines.push(vals.join('\t'));
+                }
+                if (lines.length) sheets.push(lines.join('\n'));
+            }
+            return sheets.join('\n\n').trim();
+        }
+
+        function xmlPptxToText(xml) {
+            let s = String(xml);
+            s = s.replace(/<\/a:p>/g, '\n');
+            s = s.replace(/<a:br\b[^>]*\/>/g, '\n');
+            s = s.replace(/<a:tab\b[^>]*\/>/g, '\t');
+            s = s.replace(/<[^>]+>/g, '');
+            return decodeXmlEntities(s).replace(/\n{3,}/g, '\n\n').trim();
+        }
+
+        async function extractPptxText(bytes) {
+            if (!window.JSZip) throw new Error('ตัวอ่าน PPTX ยังโหลดไม่สำเร็จ ต้องต่ออินเทอร์เน็ตอย่างน้อย 1 ครั้ง');
+            const zip = await JSZip.loadAsync(bytes);
+            const slideNames = Object.keys(zip.files)
+                .filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n))
+                .sort((a, b) => {
+                    const na = parseInt((a.match(/(\d+)\.xml$/) || [0, 0])[1], 10);
+                    const nb = parseInt((b.match(/(\d+)\.xml$/) || [0, 0])[1], 10);
+                    return na - nb;
+                });
+            if (!slideNames.length) throw new Error('ไม่พบข้อความในไฟล์ PPTX นี้');
+            const slides = [];
+            let idx = 0;
+            for (const name of slideNames) {
+                idx++;
+                const text = xmlPptxToText(await zip.file(name).async('string'));
+                if (text) slides.push(`[สไลด์ ${idx}]\n${text}`);
+            }
+            return slides.join('\n\n').trim();
+        }
+
+        async function extractPdfText(bytes) {
+            if (!window.pdfjsLib) throw new Error('ตัวอ่าน PDF ยังโหลดไม่สำเร็จ ต้องต่ออินเทอร์เน็ตอย่างน้อย 1 ครั้ง');
+            try {
+                if (window.pdfjsLib.GlobalWorkerOptions && !window.pdfjsLib.GlobalWorkerOptions.workerSrc) {
+                    window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+                }
+            } catch (e) {}
+
+            const task = window.pdfjsLib.getDocument({ data: bytes, disableFontFace: true, isEvalSupported: false });
+            const doc = await task.promise;
+            const pages = [];
+            const maxPages = Math.min(doc.numPages, 300);
+            for (let i = 1; i <= maxPages; i++) {
+                const page = await doc.getPage(i);
+                const content = await page.getTextContent();
+                const lines = [];
+                let line = '';
+                let lastY = null;
+                for (const item of content.items) {
+                    if (typeof item.str !== 'string') continue;
+                    const y = item.transform ? item.transform[5] : null;
+                    if (lastY !== null && y !== null && Math.abs(y - lastY) > 2) {
+                        lines.push(line.trimEnd());
+                        line = '';
+                    }
+                    line += item.str;
+                    if (item.hasEOL) {
+                        lines.push(line.trimEnd());
+                        line = '';
+                    }
+                    lastY = y;
+                }
+                if (line.trim()) lines.push(line.trimEnd());
+                pages.push(lines.join('\n'));
+                try { page.cleanup(); } catch (e) {}
+            }
+            try { await doc.destroy(); } catch (e) {}
+
+            const text = pages.join('\n\n').trim();
+            if (!text) throw new Error('PDF นี้ไม่มีชั้นข้อความ (อาจเป็นไฟล์สแกน) ต้องใช้ OCR');
+            return text;
+        }
+
+        async function extractTextFromBytes(bytes, name, mime) {
+            if (!bytes || !bytes.length) throw new Error('ไฟล์ว่างเปล่า');
+            if (bytes.length > SHARE_MAX_FILE_BYTES) throw new Error('ไฟล์ใหญ่เกิน 60 MB');
+
+            const ext = getFileExt(name);
+            if (['docx', 'docm', 'dotx'].includes(ext)) return extractDocxText(bytes);
+            if (ext === 'odt') return extractOdtText(bytes);
+            if (['xlsx', 'xlsm', 'xltx', 'ods'].includes(ext)) return extractXlsxText(bytes);
+            if (['pptx', 'pptm'].includes(ext)) return extractPptxText(bytes);
+            if (ext === 'pdf') return extractPdfText(bytes);
+            if (['doc', 'xls', 'ppt'].includes(ext)) {
+                throw new Error('ไฟล์ .' + ext + ' รุ่นเก่ายังอ่านไม่ได้ กรุณาบันทึกเป็น .docx/.xlsx/.pdf หรือ .txt ก่อน');
+            }
+            // ไฟล์ข้อความทั่วไป หรือชนิดที่ไม่รู้จัก (ลองอ่านเป็นข้อความ)
+            return bytesToText(bytes);
+        }
+
+        /* ---------- วางข้อความลงช่องกรอก ---------- */
+
+        function refreshAfterShare() {
+            outputArea.value = inputArea.value;
+            inputCount.innerText = `${inputArea.value.length} อักษร`;
+            outputCount.innerText = `${outputArea.value.length} อักษร`;
+            updateSearchHighlight();
+            pushState();
+        }
+
+        function emitShareResult(ok, message, length) {
+            const detail = { ok: !!ok, message: String(message || ''), length: length || 0 };
+            try { window.dispatchEvent(new CustomEvent('themuiz:share-result', { detail })); } catch (e) {}
+            try {
+                const native = window.TheMuizNative || window.Android || null;
+                if (native && typeof native.onShareResult === 'function') {
+                    native.onShareResult(JSON.stringify(detail));
+                }
+            } catch (e) {}
+            if (!ok) {
+                console.warn('[Share]', message);
+                showToast(message || 'รับข้อมูลที่แชร์ไม่สำเร็จ');
+            }
+        }
+
+        function setSharedText(rawText, message) {
+            let text = (rawText == null) ? '' : String(rawText);
+            text = text.replace(/\r\n?/g, '\n');
+            if (!text.trim()) return false;
+            if (text.length > SHARE_MAX_CHARS) text = text.slice(0, SHARE_MAX_CHARS);
+
+            try { if (typeof stopSpeaking === 'function') stopSpeaking(true); } catch (e) {}
+
+            inputArea.value = text;
+            refreshAfterShare();
+
+            inputArea.scrollTop = 0;
+            outputArea.scrollTop = 0;
+            if (highlightContent) highlightContent.scrollTop = 0;
+            if (outputHighlightContent) outputHighlightContent.scrollTop = 0;
+
+            savePendingShare(text);
+            const msg = message || `รับข้อความที่แชร์เข้ามาแล้ว (${text.length.toLocaleString()} อักษร)`;
+            showToast(msg);
+            emitShareResult(true, msg, text.length);
+            return true;
+        }
+
+        async function applySharedFileBase64(name, mime, base64) {
+            const fileName = String(name || 'shared.txt');
+            try {
+                const bytes = base64ToBytes(base64);
+                const text = await extractTextFromBytes(bytes, fileName, mime);
+                return setSharedText(text, `นำข้อความจากไฟล์ "${fileName}" แล้ว (${text.length.toLocaleString()} อักษร)`);
+            } catch (err) {
+                emitShareResult(false, `อ่านไฟล์ "${fileName}" ไม่สำเร็จ: ${err.message}`, 0);
+                return false;
+            }
+        }
+
+        async function applySharedBlob(blob, name, mime) {
+            const fileName = String(name || blob && blob.name || 'shared.txt');
+            try {
+                if (!blob) throw new Error('ไม่พบไฟล์');
+                if (blob.size > SHARE_MAX_FILE_BYTES) throw new Error('ไฟล์ใหญ่เกิน 60 MB');
+                const bytes = new Uint8Array(await blob.arrayBuffer());
+                const text = await extractTextFromBytes(bytes, fileName, mime || blob.type);
+                return setSharedText(text, `นำข้อความจากไฟล์ "${fileName}" แล้ว (${text.length.toLocaleString()} อักษร)`);
+            } catch (err) {
+                emitShareResult(false, `อ่านไฟล์ "${fileName}" ไม่สำเร็จ: ${err.message}`, 0);
+                return false;
+            }
+        }
+
+        /* ---------- รับข้อมูลแบบก้อน (payload) และแบบแบ่งส่วน (chunk) ---------- */
+
+        async function handleSharePayload(payload) {
+            if (payload == null) return false;
+
+            if (typeof payload === 'string') {
+                const s = payload.trim();
+                if (!s) return false;
+                if (s.startsWith('{') || s.startsWith('[')) {
+                    try { return await handleSharePayload(JSON.parse(s)); } catch (e) { /* ไม่ใช่ JSON */ }
+                }
+                return setSharedText(payload);
+            }
+
+            if (typeof payload !== 'object') return setSharedText(String(payload));
+
+            const type = String(payload.type || payload.kind || '').toLowerCase();
+
+            if (type === 'chunk') {
+                return receiveShareChunk(
+                    payload.id || payload.transferId || 'default',
+                    payload.index || 0,
+                    payload.total || 1,
+                    payload.data || payload.chunk || '',
+                    payload.meta || null
+                );
+            }
+
+            const b64 = payload.base64 || payload.fileBase64 || payload.data_base64 || payload.file_base64;
+            if (type === 'file' || b64) {
+                if (b64) {
+                    const name = payload.name || payload.filename || payload.fileName || 'shared.txt';
+                    const mime = payload.mime || payload.mimeType || '';
+                    return applySharedFileBase64(name, mime, b64);
+                }
+            }
+
+            const text = payload.text || payload.sharedText || payload.content || payload.body || payload.data;
+            if (typeof text === 'string' && text.length) return setSharedText(text);
+            return false;
+        }
+
+        function receiveShareChunk(transferId, index, total, chunk, meta) {
+            try {
+                const id = String(transferId || 'default');
+                const totalCount = Math.max(1, parseInt(total, 10) || 1);
+                let rec = shareChunkStore.get(id);
+                if (!rec) {
+                    rec = { parts: new Array(totalCount), received: 0, meta: meta || null };
+                    shareChunkStore.set(id, rec);
+                }
+                const i = Math.max(0, Math.min(totalCount - 1, parseInt(index, 10) || 0));
+                if (rec.parts[i] == null) rec.received++;
+                rec.parts[i] = String(chunk == null ? '' : chunk);
+                if (meta) rec.meta = meta;
+
+                if (rec.received >= totalCount) {
+                    shareChunkStore.delete(id);
+                    const full = rec.parts.join('');
+                    const m = rec.meta || {};
+                    if (m && (m.type === 'file' || m.base64)) {
+                        return applySharedFileBase64(m.name || 'shared.txt', m.mime || '', full);
+                    }
+                    return setSharedText(full);
+                }
+                return true;
+            } catch (err) {
+                emitShareResult(false, 'รับข้อมูลแบบแบ่งส่วนไม่สำเร็จ: ' + err.message, 0);
+                return false;
+            }
+        }
+
+        /* ---------- เก็บ/กู้คืนข้อความที่แชร์ไว้ชั่วคราว ---------- */
+
+        function savePendingShare(text) {
+            try {
+                if (text.length > SHARE_PENDING_LIMIT) {
+                    sessionStorage.removeItem(SHARE_PENDING_KEY);
+                    return;
+                }
+                sessionStorage.setItem(SHARE_PENDING_KEY, text);
+            } catch (e) {
+                try { sessionStorage.removeItem(SHARE_PENDING_KEY); } catch (_) {}
+            }
+        }
+
+        function restorePendingShare() {
+            try {
+                const pending = sessionStorage.getItem(SHARE_PENDING_KEY);
+                sessionStorage.removeItem(SHARE_PENDING_KEY);
+                if (pending && !inputArea.value.trim()) {
+                    inputArea.value = pending;
+                    refreshAfterShare();
+                    showToast(`กู้คืนข้อความที่แชร์ไว้ (${pending.length.toLocaleString()} อักษร)`);
+                }
+            } catch (e) {}
+        }
+
+        /* ---------- JS Bridge สำหรับ APK (Android WebView) ---------- */
+
+        window.TheMuizShare = {
+            version: '2.0.0',
+            receiveText: function (text) { return setSharedText(text); },
+            appendText: function (text) {
+                const add = (text == null ? '' : String(text));
+                if (!add) return false;
+                const merged = inputArea.value ? (inputArea.value.replace(/\n+$/, '') + '\n' + add) : add;
+                return setSharedText(merged, `ต่อข้อความที่แชร์แล้ว (รวม ${merged.length.toLocaleString()} อักษร)`);
+            },
+            receiveFileBase64: function (name, mime, base64) { return applySharedFileBase64(name, mime, base64); },
+            receiveFile: function (name, mime, base64) { return applySharedFileBase64(name, mime, base64); },
+            receiveChunk: function (transferId, index, total, chunk, meta) {
+                return receiveShareChunk(transferId, index, total, chunk, meta);
+            },
+            receivePayload: function (payload) { return handleSharePayload(payload); },
+            isReady: function () { return shareInitialized; }
+        };
+        window.TheMuizBridge = window.TheMuizShare;
+
+        // ชื่อฟังก์ชันสำรองสำหรับเรียกจากฝั่ง Android แบบสั้น ๆ
+        window.receiveSharedText = function (text) { return setSharedText(text); };
+        window.receiveSharedFile = function (name, mime, base64) { return applySharedFileBase64(name, mime, base64); };
+        window.receiveSharedPayload = function (payload) { return handleSharePayload(payload); };
+        window.onAndroidShareText = window.receiveSharedText;
+        window.onAndroidShareFile = window.receiveSharedFile;
+
+        function signalShareReady() {
+            shareInitialized = true;
+            try { window.dispatchEvent(new Event('themuiz:share-ready')); } catch (e) {}
+            try {
+                const native = window.TheMuizNative || window.Android || null;
+                if (native && typeof native.onShareReceiverReady === 'function') native.onShareReceiverReady('2.0.0');
+            } catch (e) {}
+        }
+
+        /* ---------- รับข้อมูลจาก URL (กรณีแชร์ผ่าน Intent URL) ---------- */
+
+        async function handleIncomingShareText() {
+            try {
+                const url = new URL(window.location.href);
+                const params = url.searchParams;
+                const hashParams = new URLSearchParams(String(url.hash || '').replace(/^#/, ''));
+                const get = (k) => params.get(k) || hashParams.get(k);
+
+                // 1) payload JSON ครบชุด
+                const payloadRaw = get('sharejson') || get('payload');
+                if (payloadRaw) {
+                    let payload = payloadRaw;
+                    try { payload = JSON.parse(payloadRaw); } catch (e) { payload = decodeURIComponent(payloadRaw); }
+                    if (await handleSharePayload(payload)) return;
+                }
+
+                // 2) ข้อความแบบ base64 (ปลอดภัยที่สุดสำหรับข้อความยาวและอักขระพิเศษ)
+                const b64 = get('b64') || get('share_b64') || get('text_b64');
+                if (b64) {
+                    const text = decodeBase64TextLenient(b64);
+                    if (setSharedText(text)) return;
+                }
+
+                // 3) ไฟล์ (data URL หรือ URL ปลายทาง)
+                const fileUrl = get('file') || get('fileurl') || get('filepath') || get('url');
+                const fileName = get('name') || get('filename') || '';
+                const fileMime = get('mime') || get('mimetype') || '';
+                if (fileUrl) {
+                    if (/^data:/i.test(fileUrl)) {
+                        const d = splitDataUrl(fileUrl);
+                        if (d.isBase64) {
+                            if (await applySharedFileBase64(fileName || 'shared', fileMime, d.data)) return;
+                        } else if (setSharedText(decodeURIComponent(d.data))) {
+                            return;
+                        }
+                    } else if (/^https?:/i.test(fileUrl)) {
+                        try {
+                            const res = await fetch(fileUrl);
+                            if (res.ok) {
+                                const blob = await res.blob();
+                                if (await applySharedBlob(blob, fileName || 'shared', fileMime)) return;
+                            }
+                        } catch (e) {
+                            console.warn('[Share] โหลดไฟล์จาก URL ไม่สำเร็จ:', e);
+                        }
+                    }
+                }
+
+                // 4) ข้อความธรรมดา
+                const textKeys = ['text', 'shared_text', 'sharedText', 'sharedtext', 'content', 'body', 'data', 'message', 'title'];
+                for (const k of textKeys) {
+                    const v = get(k);
+                    if (v && v.trim()) { if (setSharedText(v)) return; }
+                }
+
+                // 5) พารามิเตอร์ไม่ระบุชื่อ (ใช้เฉพาะเมื่อระบุ ?share=1 เพื่อกันการเดาผิด)
+                if (get('share')) {
+                    for (const [, v] of params.entries()) {
+                        if (v && v.trim() && v !== '1') { if (setSharedText(v)) return; }
+                    }
+                }
+            } catch (e) {
+                console.warn('[Share] อ่านข้อมูลจาก URL ไม่สำเร็จ:', e);
+            }
+
+            // 6) File Handling API (แชร์ไฟล์เข้าแอปแบบ PWA)
             if ('launchQueue' in window && typeof window.launchQueue.setConsumer === 'function') {
                 window.launchQueue.setConsumer(async (launchParams) => {
-                    // รับกรณีเปิด/แชร์ไฟล์เอกสารมาโดยตรง (File Handles)
                     if (launchParams.files && launchParams.files.length > 0) {
                         try {
                             const fileHandle = launchParams.files[0];
                             const file = await fileHandle.getFile();
-                            const text = await file.text();
-                            if (text) {
-                                inputArea.value = text;
-                                processOutput();
-                                showToast("อ่านไฟล์เอกสารที่แชร์สำเร็จ!");
-                            }
+                            await applySharedBlob(file, file.name, file.type);
                         } catch (err) {
-                            console.warn('อ่านไฟล์ที่แชร์จาก launchQueue ไม่สำเร็จ:', err);
+                            console.warn('[Share] อ่านไฟล์จาก launchQueue ไม่สำเร็จ:', err);
                         }
-                    } 
-                    // รับกรณีแชร์ข้อความผ่าน Target URL
-                    else if (launchParams.targetURL) {
-                        const params = new URL(launchParams.targetURL).searchParams;
-                        const text = params.get('text') || params.get('shared_text') || params.get('content') || params.get('data');
-                        if (text) {
-                            inputArea.value = text;
-                            processOutput();
-                            showToast("รับข้อความที่แชร์เข้ามาสำเร็จ!");
-                        }
+                    } else if (launchParams.targetURL) {
+                        const p = new URL(launchParams.targetURL).searchParams;
+                        const text = p.get('text') || p.get('shared_text') || p.get('content') || p.get('data');
+                        if (text) setSharedText(text);
                     }
                 });
             }
         }
 
-        window.addEventListener('DOMContentLoaded', () => {
+        /* ---------- รับข้อมูลผ่าน postMessage จาก WebView ---------- */
+
+        function handleWebViewMessage(event) {
+            if (!event) return;
+            if (event.source && event.source !== window) return;
+            let data = event.data;
+            if (typeof data === 'string') {
+                const s = data.trim();
+                // รับเฉพาะ JSON เท่านั้น เพื่อไม่ให้ไปรับข้อความภายในของไลบรารี (เช่น setImmediate ของ JSZip)
+                if (!s.startsWith('{') && !s.startsWith('[')) return;
+                try { data = JSON.parse(s); } catch (e) { return; }
+            }
+            if (!data || typeof data !== 'object') return;
+            handleSharePayload(data);
+        }
+        window.addEventListener('message', handleWebViewMessage);
+        document.addEventListener('message', handleWebViewMessage);
+
+        /* ---------- ลากไฟล์มาวางในหน้าเว็บ ---------- */
+
+        function setupShareDropZone() {
+            const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
+            ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(evt => {
+                window.addEventListener(evt, stop, false);
+            });
+            window.addEventListener('drop', async (e) => {
+                const dt = e.dataTransfer;
+                if (!dt) return;
+                const files = dt.files && dt.files.length ? Array.from(dt.files) : [];
+                if (files.length) {
+                    await applySharedBlob(files[0], files[0].name, files[0].type);
+                } else {
+                    const t = dt.getData('text/plain');
+                    if (t) setSharedText(t);
+                }
+            }, false);
+        }
+
+        /* ---------- เริ่มทำงาน ---------- */
+
+        function initShareReceiver() {
+            try { setupShareDropZone(); } catch (e) {}
+            restorePendingShare();
             pushState();
             handleIncomingShareText();
-        });
+            signalShareReady();
+        }
+
+        if (document.readyState === 'loading') {
+            window.addEventListener('DOMContentLoaded', initShareReceiver, { once: true });
+        } else {
+            initShareReceiver();
+        }
     </script>
 </body>
 </html>
-

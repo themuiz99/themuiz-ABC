@@ -1062,6 +1062,8 @@
             // หากไม่ได้กรอกชื่อ ให้ใช้ชื่อเริ่มต้นอัตโนมัติ และลบอักขระพิเศษที่ไม่รองรับในชื่อไฟล์ออก
             userFileName = userFileName.trim() || defaultName;
             userFileName = userFileName.replace(/[/\\?%*:|"<>]/g, '_');
+            userFileName = userFileName.replace(/(?:\.(?:txt|md|markdown|csv|tsv|log|html|htm|json|xml|pdf))+$/i, '').trim() || defaultName;
+            const suggestedFileName = `${userFileName}.${format.toLowerCase()}`;
 
             if (format === 'pdf') {
                 await savePDF(text, userFileName);
@@ -1072,9 +1074,9 @@
             try {
                 const saved = await saveBlobWithBrowserPicker(
                     blob,
-                    `${userFileName}.${format}`,
+                    suggestedFileName,
                     'text/plain',
-                    ['txt', 'md', 'markdown', 'csv', 'tsv', 'log', 'html', 'htm', 'json', 'xml']
+                    [format.toLowerCase()]
                 );
                 if (saved) {
                     showToast('บันทึกไฟล์สำเร็จ!');
@@ -1089,7 +1091,7 @@
             const a = document.createElement("a");
             const blobUrl = URL.createObjectURL(blob);
             a.href = blobUrl;
-            a.download = `${userFileName}.${format}`;
+            a.download = suggestedFileName;
             document.body.appendChild(a);
             a.click();
 

@@ -3,7 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=overlays-content">
-    <script>document.documentElement.style.setProperty('--stable-layout-height', (window.innerHeight || document.documentElement.clientHeight) + 'px');</script>
+    <script>
+        (function () {
+            function keepLayoutHeight() {
+                var height = window.innerHeight || document.documentElement.clientHeight;
+                if (height > 0) document.documentElement.style.setProperty('--stable-layout-height', height + 'px');
+            }
+            keepLayoutHeight();
+            try { if (navigator.virtualKeyboard) navigator.virtualKeyboard.overlaysContent = true; } catch (e) {}
+            window.addEventListener('orientationchange', function () { setTimeout(keepLayoutHeight, 300); }, { passive: true });
+        })();
+    </script>
     <title>TheMuiZ เครื่องมือจัดการตัวอักษร & อ่านออกเสียง</title>
     <link href="https://fonts.googleapis.com/css2?family=Pattaya&family=Sarabun:wght@300;400;500&display=swap" rel="stylesheet">
     
@@ -1062,8 +1072,6 @@
             // หากไม่ได้กรอกชื่อ ให้ใช้ชื่อเริ่มต้นอัตโนมัติ และลบอักขระพิเศษที่ไม่รองรับในชื่อไฟล์ออก
             userFileName = userFileName.trim() || defaultName;
             userFileName = userFileName.replace(/[/\\?%*:|"<>]/g, '_');
-            userFileName = userFileName.replace(/(?:\.(?:txt|md|markdown|csv|tsv|log|html|htm|json|xml|pdf))+$/i, '').trim() || defaultName;
-            const suggestedFileName = `${userFileName}.${format.toLowerCase()}`;
 
             if (format === 'pdf') {
                 await savePDF(text, userFileName);
@@ -1074,9 +1082,9 @@
             try {
                 const saved = await saveBlobWithBrowserPicker(
                     blob,
-                    suggestedFileName,
+                    `${userFileName}.${format}`,
                     'text/plain',
-                    [format.toLowerCase()]
+                    ['txt', 'md', 'markdown', 'csv', 'tsv', 'log', 'html', 'htm', 'json', 'xml']
                 );
                 if (saved) {
                     showToast('บันทึกไฟล์สำเร็จ!');
@@ -1091,7 +1099,7 @@
             const a = document.createElement("a");
             const blobUrl = URL.createObjectURL(blob);
             a.href = blobUrl;
-            a.download = suggestedFileName;
+            a.download = `${userFileName}.${format}`;
             document.body.appendChild(a);
             a.click();
 

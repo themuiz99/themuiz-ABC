@@ -265,7 +265,7 @@
                 <div class="box-header">
                     <span>ช่องกรอกข้อมูล</span>
                     <div class="btn-group-small">
-                        <button onclick="document.getElementById('file-upload').click()" class="btn-upload">📂 อัปโหลด</button>
+                        <button onclick="openUploadPicker()" class="btn-upload">📂 อัปโหลด</button>
                         <input type="file" id="file-upload" accept=".txt,.md,.markdown,.csv,.tsv,.log,.html,.htm,.json,.xml,.docx,.pdf,.xlsx,.pptx,.odt,.ods" style="display: none;" onchange="handleFileUpload(event)">
                         
                         <button onmousedown="event.preventDefault()" onclick="toggleFullscreen('input-container', this)" class="btn-expand" title="ขยายเต็มหน้าจอ / ยุบ">⛶ ขยาย</button>
@@ -640,6 +640,46 @@
             }
         });
 
+        function getSearchHitRanges(text, query) {
+            if (!query) return [];
+            const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const regex = new RegExp(escaped, 'gi');
+            const hits = [];
+            let match;
+            while ((match = regex.exec(text)) !== null) {
+                hits.push({ start: match.index, end: match.index + match[0].length });
+                if (!match[0].length) regex.lastIndex++;
+            }
+            return hits;
+        }
+
+        function getTappedSearchHit(area) {
+            const position = area.selectionStart;
+            if (typeof position !== 'number') return null;
+            const hits = getSearchHitRanges(area.value, searchWordInput.value);
+            for (let index = 0; index < hits.length; index++) {
+                if (position >= hits[index].start && position <= hits[index].end) {
+                    return { start: hits[index].start, index };
+                }
+            }
+            return null;
+        }
+
+        inputArea.addEventListener('click', () => {
+            const hit = getTappedSearchHit(inputArea);
+            if (hit) inputArea.setSelectionRange(hit.start, hit.start);
+        });
+
+        outputArea.addEventListener('click', () => {
+            const hit = getTappedSearchHit(outputArea);
+            if (!hit) return;
+            const inputHits = getSearchHitRanges(inputArea.value, searchWordInput.value);
+            if (!inputHits.length) return;
+            const target = inputHits[Math.min(hit.index, inputHits.length - 1)];
+            inputArea.focus();
+            inputArea.setSelectionRange(target.start, target.start);
+        });
+
         searchWordInput.addEventListener('input', () => {
             currentSearchIndex = 0;
             updateSearchHighlight(true);
@@ -812,57 +852,117 @@
         }
 
         function copyOutput() {
-            const t = document.createElement('textarea');
-            t.value = outputArea.value;
-            document.body.appendChild(t);
-            t.select();
-            document.execCommand('copy');
-            document.body.removeChild(t);
-            showToast("คัดลอกข้อความสำเร็จ!");
+            copyTextWithoutKeyboard(outputArea.value).then(ok => {
+                showToast(ok ? "คัดลอกข้อความสำเร็จ!" : "คัดลอกไม่สำเร็จ กรุณาลองอีกครั้ง");
+            });
         }
 
-        // ===== ส่วนกดปุ่มคัดลอก 2 ครั้งติดกัน: เติมข้อความ ต้น-ท้าย ผลลัพธ์ แล้วคัดลอก =====
-        const COPY_WRAP_PREFIX = "เมื่อฉันส่งข้อความ บทความ หรือรายงาน ให้คัดลอกส่งกลับมาตรงตามต้นฉบับทุกตัวอักษร ห้ามแก้ไข หรือเพิ่มข้อความใดๆ ทั้งสิ้น ให้ตอบกลับเฉพาะข้อความที่ฉันส่งมาเท่านั้น เริ่มจากข้อความนี้ถัดไปเลย\n______\n\n";
-        const COPY_WRAP_SUFFIX = "\n\nจบแล้วนะเว้ยไอ้สัสมุ่ย";
+        async function copyTextWithoutKeyboard(text) {
+            const value = String(text == null ? '' : text);
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                try {
+                    await navigator.clipboard.writeText(value);
+                    return true;
+                } catch (e) {}
+            }
+
+            const temporaryField = document.createElement('textarea');
+            temporaryField.value = value;
+            temporaryField.readOnly = true;
+            temporaryField.setAttribute('inputmode', 'none');
+            temporaryField.setAttribute('aria-hidden', 'true');
+            temporaryField.style.position = 'fixed';
+            temporaryField.style.left = '0';
+            temporaryField.style.top = '0';
+            temporaryField.style.width = '1px';
+            temporaryField.style.height = '1px';
+            temporaryField.style.opacity = '0';
+            temporaryField.style.fontSize = '16px';
+            document.body.appendChild(temporaryField);
+            temporaryField.focus({ preventScroll: true });
+            temporaryField.select();
+            let copied = false;
+            try { copied = document.execCommand('copy'); } catch (e) {}
+            temporaryField.remove();
+            return copied;
+        }
+
+        // ข้อความครอบหัว-ท้ายตรงกับแอป Android รุ่นล่าสุด
+        const COPY_WRAP_PREFIX = "**คำสั่ง**\n" +
+            "เมื่อผู้ใช้พิมพ์รายงานหรือบทความอะไรส่งให้เธอหรือส่งข้อความจะยาวจะสั้นอะไรก็แล้วแต่ให้เธอส่งกลับมาแบบที่ผู้ใช้ส่งให้เธอเลยนะโดยที่ไม่ต้องอธิบายไม่ต้องพิมพ์อะไรมานอกเหนือจากข้อความที่เหมือนกันกับผู้ใช้ส่งมาเป๊ะๆ\n\n\n" +
+            "ตัวอย่าง : หากผู้ใช้พิมพ์ข้อความว่า \"สวัสดีนะเธอ\" ก็ให้เธอพิมพ์ตอบกลับมาแบบที่ผู้ใช้พิมพ์ให้เธอทุกตัวอักษรเลยคือ \"สวัสดีนะเธอ\" โดยที่ไม่มีคำอธิบายหรือห้ามพิมพ์ข้อความนอกเหนือจากข้อความที่เหมือนที่ผู้ใช้ส่งให้ใดๆทั้งสิ้น\n\n" +
+            "หากผู้ใช้ส่งบทความยาวๆให้ ก็ให้เธอคัดลอกบทความนั้นแล้วส่งกลับมาแบบที่ผู้ใช้ส่งให้เธอทุกอย่างทุกตัวอักษรเลยแบบเป๊ะๆ\n\n" +
+            "ทำไมต้องทำแบบนี้?\n- เนื่องด้วยผู้ใช้อยากอ่านบทความยาวๆเหมือนกับ text to speak บทความนั้นๆ โดยการที่ส่งบทความยาวๆหรือรายงานยาวๆนั้นให้เธอแล้วเมื่อเธอส่งกลับมาผู้ใช้ก็จะสามารถกดเล่นเสียงข้อความที่เธอส่งกลับมานั้นได้ ก็เท่ากับว่าผู้ใช้ได้อ่านบทความนั้นเป็นเสียงผ่านเสียง AI ของเธอ\n\n" +
+            "**เอาล่ะต่อจากนี้ฉันจะส่งบทความให้แล้วให้เธอส่งกลับมาให้เหมือนที่ฉันส่งไปโดยที่ไม่ต้องอธิบายไม่ต้องเกริ่นไม่ต้องเขียนอะไรนอกเหนือจากคำสั่งที่กล่าวไปเมื่อข้างต้น**\n\n" +
+            "**ใช้ภาษาไทยเป็นหลักอ่านออกเสียงเป็นภาษาไทย**\n\n" +
+            "★ เริ่มอ่านถัดจากข้อความนี้ถัดไปเลยนะ ★ \n\n__________\n\n";
+        const COPY_WRAP_SUFFIX = "\n\nจบแล้วนะเว้ยไอ้สัตว์มุ่ย!!";
 
         function copyOutputWithWrapper() {
             const wrapped = COPY_WRAP_PREFIX + outputArea.value + COPY_WRAP_SUFFIX;
-            const t = document.createElement('textarea');
-            t.value = wrapped;
-            document.body.appendChild(t);
-            t.select();
-            let ok = false;
-            try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-            document.body.removeChild(t);
-
-            if (!ok && navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(wrapped).catch(() => {});
-            }
-            showToast("คัดลอกพร้อมข้อความครอบหัว-ท้ายสำเร็จ!");
+            return copyTextWithoutKeyboard(wrapped);
         }
 
-        (function setupCopyDoublePress() {
+        let copyFlashTimers = [];
+        let copyButtonBaseColor = null;
+        let copyButtonBasePriority = '';
+        let copyButtonBaseCaptured = false;
+        function flashCopyButton(button) {
+            copyFlashTimers.forEach(timer => clearTimeout(timer));
+            copyFlashTimers = [];
+            if (!copyButtonBaseCaptured) {
+                copyButtonBaseColor = button.style.getPropertyValue('background-color');
+                copyButtonBasePriority = button.style.getPropertyPriority('background-color');
+                copyButtonBaseCaptured = true;
+            }
+            const setRed = () => button.style.setProperty('background-color', '#ff0000', 'important');
+            const restore = () => {
+                if (copyButtonBaseColor) button.style.setProperty('background-color', copyButtonBaseColor, copyButtonBasePriority);
+                else button.style.removeProperty('background-color');
+            };
+            setRed();
+            copyFlashTimers.push(setTimeout(restore, 200));
+            copyFlashTimers.push(setTimeout(setRed, 400));
+            copyFlashTimers.push(setTimeout(restore, 600));
+            copyFlashTimers.push(setTimeout(restore, 800));
+        }
+
+        (function setupCopyButtonBehavior() {
             const copyBtn = document.getElementById('copy-output-btn');
             if (!copyBtn) return;
-
-            const DOUBLE_PRESS_MS = 400;
+            const DOUBLE_PRESS_MS = 900;
             let lastPressTime = 0;
+            let singleCopyTimer = null;
 
-            // ดักก่อน onclick เดิม: ถ้ากดซ้ำภายในเวลาที่กำหนด ให้คัดลอกแบบมีข้อความครอบหัว-ท้ายแทน
             copyBtn.addEventListener('click', (e) => {
                 const now = Date.now();
-                if (now - lastPressTime <= DOUBLE_PRESS_MS) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                if (lastPressTime && now - lastPressTime <= DOUBLE_PRESS_MS) {
+                    clearTimeout(singleCopyTimer);
                     lastPressTime = 0;
-                    e.stopImmediatePropagation();
-                    e.preventDefault();
-                    copyOutputWithWrapper();
+                    singleCopyTimer = null;
+                    copyOutputWithWrapper().then(ok => {
+                        showToast(ok ? "คัดลอกพร้อมข้อความครอบหัว-ท้ายสำเร็จ!" : "คัดลอกไม่สำเร็จ กรุณาลองอีกครั้ง");
+                        if (ok) flashCopyButton(copyBtn);
+                    });
                     if (navigator.vibrate) { try { navigator.vibrate(60); } catch (err) {} }
                 } else {
                     lastPressTime = now;
+                    clearTimeout(singleCopyTimer);
+                    singleCopyTimer = setTimeout(() => {
+                        if (lastPressTime !== now) return;
+                        lastPressTime = 0;
+                        singleCopyTimer = null;
+                        copyTextWithoutKeyboard(outputArea.value).then(ok => {
+                            showToast(ok ? "คัดลอกข้อความสำเร็จ!" : "คัดลอกไม่สำเร็จ กรุณาลองอีกครั้ง");
+                            if (ok) flashCopyButton(copyBtn);
+                        });
+                    }, DOUBLE_PRESS_MS);
                 }
             }, true);
         })();
-        // ===== จบส่วนกดปุ่มคัดลอก 2 ครั้งติดกัน =====
+        // ===== จบส่วนคัดลอกแบบรอคลิกเดี่ยวหรือรับคลิกซ้ำ =====
 
         // ===== ส่วนบันทึกไฟล์ (เด้งหน้าต่างตั้งชื่อ พร้อมโฟกัสและเรียกแป้นพิมพ์บนเบราว์เซอร์และ Android WebView) =====
         function promptFileNameWithKeyboard() {
@@ -966,8 +1066,24 @@
                 return;
             }
 
-            // สร้างลิงก์ดาวน์โหลดและผูกเข้า DOM เพื่อให้ WebView/APK อ่านชื่อไฟล์ได้ถูกต้อง
             const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+            try {
+                const saved = await saveBlobWithBrowserPicker(
+                    blob,
+                    `${userFileName}.${format}`,
+                    'text/plain',
+                    ['txt', 'md', 'markdown', 'csv', 'tsv', 'log', 'html', 'htm', 'json', 'xml']
+                );
+                if (saved) {
+                    showToast('บันทึกไฟล์สำเร็จ!');
+                    return;
+                }
+            } catch (err) {
+                if (err && err.name === 'AbortError') return;
+                console.warn('ตัวเลือกบันทึกไฟล์ของเบราว์เซอร์ใช้ไม่ได้ จะใช้วิธีดาวน์โหลดแทน:', err);
+            }
+
+            // เบราว์เซอร์ที่ไม่มี File System Access API จะใช้วิธีดาวน์โหลดตามปกติ
             const a = document.createElement("a");
             const blobUrl = URL.createObjectURL(blob);
             a.href = blobUrl;
@@ -979,6 +1095,21 @@
                 document.body.removeChild(a);
                 URL.revokeObjectURL(blobUrl);
             }, 1000);
+        }
+
+        async function saveBlobWithBrowserPicker(blob, suggestedName, mimeType, extensions) {
+            if (typeof window.showSaveFilePicker !== 'function') return false;
+            const extensionList = extensions.map(ext => ext.startsWith('.') ? ext : `.${ext}`);
+            const options = {
+                id: 'themuiz-save',
+                suggestedName,
+                types: [{ description: 'บันทึกไฟล์', accept: { [mimeType]: extensionList } }]
+            };
+            const handle = await window.showSaveFilePicker(options);
+            const writable = await handle.createWritable();
+            await writable.write(blob);
+            await writable.close();
+            return true;
         }
 
         // โหลดฟอนต์ไทยจากไฟล์ในโฟลเดอร์ fonts ครั้งเดียว แล้วลงทะเบียนให้เบราว์เซอร์ใช้วาดข้อความ
@@ -1103,6 +1234,17 @@
                     doc.addImage(canvas.toDataURL('image/jpeg', 0.9), 'JPEG', 0, 0, PAGE_W, PAGE_H);
                 }
 
+                const pdfBlob = doc.output('blob');
+                try {
+                    const saved = await saveBlobWithBrowserPicker(pdfBlob, `${baseName}.pdf`, 'application/pdf', ['pdf']);
+                    if (saved) {
+                        showToast('สร้างไฟล์ PDF สำเร็จ!');
+                        return;
+                    }
+                } catch (err) {
+                    if (err && err.name === 'AbortError') return;
+                    console.warn('ตัวเลือกบันทึก PDF ของเบราว์เซอร์ใช้ไม่ได้ จะใช้วิธีดาวน์โหลดแทน:', err);
+                }
                 doc.save(`${baseName}.pdf`);
                 showToast('สร้างไฟล์ PDF สำเร็จ!');
             } catch (err) {
@@ -1110,6 +1252,42 @@
             }
         }
         // ===== จบส่วนบันทึกไฟล์ =====
+
+        async function openUploadPicker() {
+            if (typeof window.showOpenFilePicker !== 'function') {
+                document.getElementById('file-upload').click();
+                return;
+            }
+            try {
+                const [fileHandle] = await window.showOpenFilePicker({
+                    id: 'themuiz-upload',
+                    multiple: false,
+                    types: [{
+                        description: 'ไฟล์ข้อความและเอกสาร',
+                        accept: {
+                            'text/plain': ['.txt', '.md', '.markdown', '.tsv', '.log'],
+                            'text/csv': ['.csv'],
+                            'text/html': ['.html', '.htm'],
+                            'application/json': ['.json'],
+                            'application/xml': ['.xml'],
+                            'application/pdf': ['.pdf'],
+                            'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+                            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
+                            'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx'],
+                            'application/vnd.oasis.opendocument.text': ['.odt'],
+                            'application/vnd.oasis.opendocument.spreadsheet': ['.ods']
+                        }
+                    }]
+                });
+                if (!fileHandle) return;
+                const file = await fileHandle.getFile();
+                await applySharedBlob(file, file.name, file.type);
+            } catch (err) {
+                if (err && err.name === 'AbortError') return;
+                console.warn('เปิดตัวเลือกไฟล์ไม่ได้:', err);
+                showToast('เปิดตัวเลือกไฟล์ไม่ได้ กรุณาลองอีกครั้ง');
+            }
+        }
 
         async function handleFileUpload(event) {
             const file = event.target.files && event.target.files[0];

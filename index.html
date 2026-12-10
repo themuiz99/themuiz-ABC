@@ -628,44 +628,40 @@
             }
         }
 
-        function syncTextAreaScroll(source, target) {
-            if (!source || !target) return;
-            const expected = source.__themuizLinkedScrollExpected;
-            if (expected && Math.abs(source.scrollTop - expected.top) < 1
-                    && Math.abs(source.scrollLeft - expected.left) < 1) {
-                source.__themuizLinkedScrollExpected = null;
-                return;
-            }
-            source.__themuizLinkedScrollExpected = null;
-            const sourceMaxY = Math.max(1, source.scrollHeight - source.clientHeight);
-            const targetMaxY = Math.max(0, target.scrollHeight - target.clientHeight);
-            const sourceMaxX = Math.max(1, source.scrollWidth - source.clientWidth);
-            const targetMaxX = Math.max(0, target.scrollWidth - target.clientWidth);
-            const top = (source.scrollTop / sourceMaxY) * targetMaxY;
-            const left = (source.scrollLeft / sourceMaxX) * targetMaxX;
-            target.__themuizLinkedScrollExpected = { top, left };
-            target.scrollTop = top;
-            target.scrollLeft = left;
-        }
-
-        if (!inputArea.__themuizLinkedScrollInstalled) {
-            inputArea.__themuizLinkedScrollInstalled = true;
-            inputArea.addEventListener('scroll', () => {
+        let pairedTextareaScrollSyncing = false;
+        inputArea.addEventListener('scroll', () => {
             if (highlightContent) {
                 highlightContent.scrollTop = inputArea.scrollTop;
                 highlightContent.scrollLeft = inputArea.scrollLeft;
             }
-                syncTextAreaScroll(inputArea, outputArea);
-            });
+            if (!pairedTextareaScrollSyncing) {
+                pairedTextareaScrollSyncing = true;
+                outputArea.scrollTop = inputArea.scrollTop;
+                outputArea.scrollLeft = inputArea.scrollLeft;
+                if (outputHighlightContent) {
+                    outputHighlightContent.scrollTop = outputArea.scrollTop;
+                    outputHighlightContent.scrollLeft = outputArea.scrollLeft;
+                }
+                requestAnimationFrame(() => { pairedTextareaScrollSyncing = false; });
+            }
+        });
 
-            outputArea.addEventListener('scroll', () => {
+        outputArea.addEventListener('scroll', () => {
             if (outputHighlightContent) {
                 outputHighlightContent.scrollTop = outputArea.scrollTop;
                 outputHighlightContent.scrollLeft = outputArea.scrollLeft;
             }
-                syncTextAreaScroll(outputArea, inputArea);
-            });
-        }
+            if (!pairedTextareaScrollSyncing) {
+                pairedTextareaScrollSyncing = true;
+                inputArea.scrollTop = outputArea.scrollTop;
+                inputArea.scrollLeft = outputArea.scrollLeft;
+                if (highlightContent) {
+                    highlightContent.scrollTop = inputArea.scrollTop;
+                    highlightContent.scrollLeft = inputArea.scrollLeft;
+                }
+                requestAnimationFrame(() => { pairedTextareaScrollSyncing = false; });
+            }
+        });
 
         function getSearchHitRanges(text, query) {
             if (!query) return [];

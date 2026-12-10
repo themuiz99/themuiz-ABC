@@ -3,17 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=overlays-content">
-    <script>
-        (function () {
-            function keepLayoutHeight() {
-                var height = window.innerHeight || document.documentElement.clientHeight;
-                if (height > 0) document.documentElement.style.setProperty('--stable-layout-height', height + 'px');
-            }
-            keepLayoutHeight();
-            try { if (navigator.virtualKeyboard) navigator.virtualKeyboard.overlaysContent = true; } catch (e) {}
-            window.addEventListener('orientationchange', function () { setTimeout(keepLayoutHeight, 300); }, { passive: true });
-        })();
-    </script>
+    <script>document.documentElement.style.setProperty('--stable-layout-height', (window.innerHeight || document.documentElement.clientHeight) + 'px');</script>
     <title>TheMuiZ เครื่องมือจัดการตัวอักษร & อ่านออกเสียง</title>
     <link href="https://fonts.googleapis.com/css2?family=Pattaya&family=Sarabun:wght@300;400;500&display=swap" rel="stylesheet">
     
@@ -638,19 +628,44 @@
             }
         }
 
-        inputArea.addEventListener('scroll', () => {
+        function syncTextAreaScroll(source, target) {
+            if (!source || !target) return;
+            const expected = source.__themuizLinkedScrollExpected;
+            if (expected && Math.abs(source.scrollTop - expected.top) < 1
+                    && Math.abs(source.scrollLeft - expected.left) < 1) {
+                source.__themuizLinkedScrollExpected = null;
+                return;
+            }
+            source.__themuizLinkedScrollExpected = null;
+            const sourceMaxY = Math.max(1, source.scrollHeight - source.clientHeight);
+            const targetMaxY = Math.max(0, target.scrollHeight - target.clientHeight);
+            const sourceMaxX = Math.max(1, source.scrollWidth - source.clientWidth);
+            const targetMaxX = Math.max(0, target.scrollWidth - target.clientWidth);
+            const top = (source.scrollTop / sourceMaxY) * targetMaxY;
+            const left = (source.scrollLeft / sourceMaxX) * targetMaxX;
+            target.__themuizLinkedScrollExpected = { top, left };
+            target.scrollTop = top;
+            target.scrollLeft = left;
+        }
+
+        if (!inputArea.__themuizLinkedScrollInstalled) {
+            inputArea.__themuizLinkedScrollInstalled = true;
+            inputArea.addEventListener('scroll', () => {
             if (highlightContent) {
                 highlightContent.scrollTop = inputArea.scrollTop;
                 highlightContent.scrollLeft = inputArea.scrollLeft;
             }
-        });
+                syncTextAreaScroll(inputArea, outputArea);
+            });
 
-        outputArea.addEventListener('scroll', () => {
+            outputArea.addEventListener('scroll', () => {
             if (outputHighlightContent) {
                 outputHighlightContent.scrollTop = outputArea.scrollTop;
                 outputHighlightContent.scrollLeft = outputArea.scrollLeft;
             }
-        });
+                syncTextAreaScroll(outputArea, inputArea);
+            });
+        }
 
         function getSearchHitRanges(text, query) {
             if (!query) return [];
@@ -1072,6 +1087,8 @@
             // หากไม่ได้กรอกชื่อ ให้ใช้ชื่อเริ่มต้นอัตโนมัติ และลบอักขระพิเศษที่ไม่รองรับในชื่อไฟล์ออก
             userFileName = userFileName.trim() || defaultName;
             userFileName = userFileName.replace(/[/\\?%*:|"<>]/g, '_');
+            userFileName = userFileName.replace(/(?:\.(?:txt|md|markdown|csv|tsv|log|html|htm|json|xml|pdf))+$/i, '').trim() || defaultName;
+            const suggestedFileName = `${userFileName}.${format.toLowerCase()}`;
 
             if (format === 'pdf') {
                 await savePDF(text, userFileName);
@@ -1082,9 +1099,9 @@
             try {
                 const saved = await saveBlobWithBrowserPicker(
                     blob,
-                    `${userFileName}.${format}`,
+                    suggestedFileName,
                     'text/plain',
-                    ['txt', 'md', 'markdown', 'csv', 'tsv', 'log', 'html', 'htm', 'json', 'xml']
+                    [format.toLowerCase()]
                 );
                 if (saved) {
                     showToast('บันทึกไฟล์สำเร็จ!');
@@ -1099,7 +1116,7 @@
             const a = document.createElement("a");
             const blobUrl = URL.createObjectURL(blob);
             a.href = blobUrl;
-            a.download = `${userFileName}.${format}`;
+            a.download = suggestedFileName;
             document.body.appendChild(a);
             a.click();
 
@@ -1126,16 +1143,22 @@
 
         // โหลดฟอนต์ไทยจากไฟล์ในโฟลเดอร์ fonts ครั้งเดียว แล้วลงทะเบียนให้เบราว์เซอร์ใช้วาดข้อความ
         let thaiFontReady = null;
+        let thaiPdfFontFamily = 'Sarabun';
         function loadThaiFont() {
             if (!thaiFontReady) {
                 thaiFontReady = (async () => {
-                    const res = await fetch('fonts/Sarabun-Regular.ttf');
-                    if (!res.ok) throw new Error('หาไฟล์ฟอนต์ fonts/Sarabun-Regular.ttf ไม่เจอ');
-                    const face = new FontFace('TheMuizThaiPDF', await res.arrayBuffer());
-                    await face.load();
-                    document.fonts.add(face);
+                    try {
+                        const res = await fetch('fonts/Sarabun-Regular.ttf');
+                        if (!res.ok) throw new Error('font file unavailable');
+                        const face = new FontFace('TheMuizThaiPDF', await res.arrayBuffer());
+                        await face.load();
+                        document.fonts.add(face);
+                        thaiPdfFontFamily = 'TheMuizThaiPDF';
+                    } catch (_) {
+                        try { await document.fonts.ready; } catch (_) {}
+                        thaiPdfFontFamily = 'Sarabun';
+                    }
                 })();
-                thaiFontReady.catch(() => { thaiFontReady = null; });
             }
             return thaiFontReady;
         }
@@ -1218,7 +1241,7 @@
                 canvas.width = PAGE_W * PX_PER_MM;
                 canvas.height = PAGE_H * PX_PER_MM;
                 const ctx = canvas.getContext('2d');
-                ctx.font = `${FONT_PX}px TheMuizThaiPDF`;
+                ctx.font = `${FONT_PX}px ${thaiPdfFontFamily}, sans-serif`;
                 ctx.textBaseline = 'alphabetic';
 
                 const contentWidth = (PAGE_W - MARGIN * 2) * PX_PER_MM;
@@ -1247,6 +1270,21 @@
                 }
 
                 const pdfBlob = doc.output('blob');
+                if (window.TheMuizNative && typeof window.TheMuizNative.saveGeneratedFile === 'function') {
+                    const reader = new FileReader();
+                    const nativeSave = await new Promise((resolve, reject) => {
+                        reader.onload = () => {
+                            try {
+                                const base64 = String(reader.result).split(',')[1] || '';
+                                window.TheMuizNative.saveGeneratedFile(`${baseName}.pdf`, 'application/pdf', base64);
+                                resolve(true);
+                            } catch (err) { reject(err); }
+                        };
+                        reader.onerror = () => reject(new Error('อ่านไฟล์ PDF เพื่อบันทึกไม่สำเร็จ'));
+                        reader.readAsDataURL(pdfBlob);
+                    });
+                    if (nativeSave) return;
+                }
                 try {
                     const saved = await saveBlobWithBrowserPicker(pdfBlob, `${baseName}.pdf`, 'application/pdf', ['pdf']);
                     if (saved) {

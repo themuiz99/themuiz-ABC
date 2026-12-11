@@ -617,13 +617,25 @@
             if (scrollToMatch && totalMatches > 0) {
                 const activeInputEl = document.getElementById('active-input-match');
                 if (activeInputEl) {
-                    const topPos = activeInputEl.offsetTop - (inputArea.clientHeight / 2);
-                    inputArea.scrollTo({ top: Math.max(0, topPos), behavior: 'smooth' });
-                }
-                const activeOutputEl = document.getElementById('active-output-match');
-                if (activeOutputEl) {
-                    const topPos = activeOutputEl.offsetTop - (outputArea.clientHeight / 2);
-                    outputArea.scrollTo({ top: Math.max(0, topPos), behavior: 'smooth' });
+                    const areaRect = inputArea.getBoundingClientRect();
+                    const matchRect = activeInputEl.getBoundingClientRect();
+                    const visibleTop = areaRect.top + inputArea.clientTop;
+                    const visibleBottom = visibleTop + inputArea.clientHeight;
+                    const margin = Math.min(18, Math.floor(inputArea.clientHeight / 4));
+                    let scrollDelta = 0;
+                    if (matchRect.top < visibleTop + margin) {
+                        scrollDelta = matchRect.top - visibleTop - margin;
+                    } else if (matchRect.bottom > visibleBottom - margin) {
+                        scrollDelta = matchRect.bottom - visibleBottom + margin;
+                    }
+                    if (scrollDelta) {
+                        const targetTop = Math.max(0, Math.min(
+                            inputArea.scrollHeight - inputArea.clientHeight,
+                            inputArea.scrollTop + scrollDelta
+                        ));
+                        inputArea.scrollTop = targetTop;
+                        if (highlightContent) highlightContent.scrollTop = targetTop;
+                    }
                 }
             }
         }
@@ -709,26 +721,34 @@
             pushState();
         });
 
+        function navigateSearch(direction) {
+            currentSearchIndex += direction;
+            updateSearchHighlight(true);
+        }
+
         searchWordInput.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowUp' || e.keyCode === 38) {
+                e.preventDefault();
+                navigateSearch(-1);
+                return;
+            }
+            if (e.key === 'ArrowDown' || e.keyCode === 40) {
+                e.preventDefault();
+                navigateSearch(1);
+                return;
+            }
             if (e.key === 'Enter') {
                 e.preventDefault();
-                if (e.shiftKey) {
-                    currentSearchIndex--;
-                } else {
-                    currentSearchIndex++;
-                }
-                updateSearchHighlight(true);
+                navigateSearch(e.shiftKey ? -1 : 1);
             }
         });
 
         searchPrevBtn.addEventListener('click', () => {
-            currentSearchIndex--;
-            updateSearchHighlight(true);
+            navigateSearch(-1);
         });
 
         searchNextBtn.addEventListener('click', () => {
-            currentSearchIndex++;
-            updateSearchHighlight(true);
+            navigateSearch(1);
         });
 
         function pushState() {
